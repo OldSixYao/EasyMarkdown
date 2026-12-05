@@ -27,7 +27,7 @@ open -a "$PWD/dist/EasyMarkdown.app" "$PWD/Examples/欢迎使用.md"
 
 ### Windows 版构建与运行
 
-Windows 版使用 C#、WPF 和 WebView2。使用 .NET 10 SDK 构建。运行需对应架构的 .NET 10 桌面运行时和 WebView2 Evergreen 运行时。缺少 WebView2 时仍可阅读和编辑原文。 [.NET 下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) · [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
+Windows 版使用 C#、WPF 和 WebView2。使用 .NET 10 SDK 构建。运行需对应架构的 .NET 10 桌面运行时，排版另需 WebView2 Evergreen 运行时。缺少 WebView2 时仍可阅读和编辑原文。[.NET 下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) · [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
 
 ```powershell
 dotnet test .\Windows\EasyMarkdown.Core.Tests -c Release
@@ -35,7 +35,7 @@ dotnet publish .\Windows\EasyMarkdown.Windows -c Release -r win-x64 --self-conta
 .\dist\windows-x64\EasyMarkdown.exe .\Examples\欢迎使用.md
 ```
 
-ARM64 使用 `-r win-arm64` 和 `-o .\dist\windows-arm64`。发布目录中的 `Reader` 和 DLL 要与 `EasyMarkdown.exe` 一起保留。应用版本与构建号从 `scripts/Info.plist` 读取。
+ARM64 使用 `-r win-arm64` 和 `-o .\dist\windows-arm64`。使用压缩包时先完整解压，再运行 `EasyMarkdown.exe`。应用版本与构建号从 `scripts/Info.plist` 读取。
 
 通过 `Ctrl+O`、把文件拖到打开页或工具栏，或者把文件路径传给应用程序来打开。工具栏可在排版、原文和编辑之间切换。使用 `Ctrl+F` 查找，`F3` 和 `Shift+F3` 跳转，`Ctrl+S` 保存，`Ctrl+Shift+S` 另存为，`Ctrl+W` 关闭当前文档。读写支持 UTF-8 和带字节序标记的 UTF-16，文件上限为 8 MiB。超过 50 万个 UTF-16 码元或 1.2 万逻辑行的文件使用原文视图。
 
