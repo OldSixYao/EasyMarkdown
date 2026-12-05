@@ -100,7 +100,10 @@ internal sealed class MarkdownPreview : IDisposable
         {
             Fail("缺少 WebView2 运行时，已切到原文。安装运行时后可点击“排版”重试。");
         }
-        catch (OperationCanceledException) when (disposed) { }
+        catch (OperationCanceledException)
+        {
+            Fail("排版预览初始化已结束，已切到原文。");
+        }
         catch (Exception error) when (error is COMException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             Fail($"排版预览无法启动，已切到原文。{error.Message}");

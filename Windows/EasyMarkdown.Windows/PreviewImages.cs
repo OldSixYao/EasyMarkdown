@@ -111,7 +111,8 @@ internal sealed class PreviewImages(string documentDirectory) : IDisposable
                 return null;
 
             var relative = Path.GetRelativePath(documentDirectory, path);
-            if (Path.IsPathRooted(relative) || relative.Contains(':'))
+            if (Path.IsPathRooted(relative) || relative.Contains(':') || relative == ".." ||
+                relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 return null;
 
             var current = documentDirectory;

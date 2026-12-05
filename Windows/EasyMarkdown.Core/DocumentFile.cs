@@ -110,10 +110,12 @@ public static class DocumentFile
                 return new DocumentSaveResult(version, null);
             }
 
-            // Deny in-place writes during the check and replacement. A separate atomic
-            // replacement can still win the race, so retain the displaced bytes until verified.
-            using var existing = OpenForReplacement(path);
-            if (ReadVersion(existing) != expectedVersion)
+            // Close the read handle before replacing the file. Retain the displaced
+            // bytes to catch writes that occur after the version check.
+            string currentVersion;
+            using (var existing = OpenForReplacement(path))
+                currentVersion = ReadVersion(existing);
+            if (currentVersion != expectedVersion)
                 throw new DocumentChangedException("磁盘上的文件已变化。请重新加载，或将当前内容另存为。");
             if (version == expectedVersion)
                 return new DocumentSaveResult(version, null);
