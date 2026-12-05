@@ -27,7 +27,7 @@ open -a "$PWD/dist/EasyMarkdown.app" "$PWD/Examples/欢迎使用.md"
 
 ### Windows 版构建与运行
 
-Windows 版使用 C#、WPF 和 WebView2。使用 .NET 10 SDK 构建。运行需对应架构的 .NET 10 桌面运行时，排版另需 WebView2 Evergreen 运行时。缺少 WebView2 时仍可阅读和编辑原文。[.NET 下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) · [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
+Windows 版使用 C#、WPF 和 WebView2。使用 .NET 10 SDK 构建。运行需对应架构的 .NET 10 桌面运行时。“完整排版”另需 WebView2 Evergreen 运行时。[.NET 下载](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) · [WebView2 下载](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)
 
 ```powershell
 dotnet test .\Windows\EasyMarkdown.Core.Tests -c Release
@@ -37,20 +37,23 @@ dotnet publish .\Windows\EasyMarkdown.Windows -c Release -r win-x64 --self-conta
 
 ARM64 使用 `-r win-arm64` 和 `-o .\dist\windows-arm64`。使用压缩包时先完整解压，再运行 `EasyMarkdown.exe`。应用版本与构建号从 `scripts/Info.plist` 读取。
 
-通过 `Ctrl+O`、把文件拖到打开页或工具栏，或者把文件路径传给应用程序来打开。工具栏可在排版、原文和编辑之间切换。使用 `Ctrl+F` 查找，`F3` 和 `Shift+F3` 跳转，`Ctrl+S` 保存，`Ctrl+Shift+S` 另存为，`Ctrl+W` 关闭当前文档。读写支持 UTF-8 和带字节序标记的 UTF-16，文件上限为 8 MiB。超过 50 万个 UTF-16 码元或 1.2 万逻辑行的文件使用原文视图。
+通过 `Ctrl+O`、把文件拖到打开页或工具栏，或者把文件路径传给应用程序来打开。默认以轻量排版阅读 Markdown，其他文本格式显示原文。可在阅读、原文、编辑和完整排版之间切换。使用 `Ctrl+F` 查找，`F3` 和 `Shift+F3` 跳转，`Ctrl+S` 保存，`Ctrl+Shift+S` 另存为，`Ctrl+W` 关闭当前文档。
 
-窗口一次打开一份文档。从编辑切到排版时会释放原文控件的撤销记录。排版仅预览文档目录内的 PNG、JPEG、GIF 首帧和 BMP，长边按最多 1,280 像素解码，远程图片须手动在浏览器中打开。
+读写支持 UTF-8 和带字节序标记的 UTF-16，文件上限为 8 MiB。轻量阅读最多处理 16 万个 UTF-16 码元和 6,000 个语法节点，复杂内容回退到原文。完整排版最多处理 50 万个 UTF-16 码元和 1.2 万逻辑行。
 
-首次验收时，从排版切到编辑，修改并保存带中文和 CRLF 的文档。随后用其他编辑器保存同一文件，确认窗口显示重新加载提示，过期保存被拒绝，另存为仍可保留当前内容。将排版窗口最小化超过 8 秒，再恢复并检查阅读位置。关闭文档后可重新打开并切换多次，观察预览进程回收情况。
+窗口一次打开一份文档。从编辑切到排版时会释放原文控件的撤销记录。轻量阅读中，图片显示替代文字，代码以等宽字体显示。选择“完整排版”可显示代码高亮，预览文档目录内的 PNG、JPEG、GIF 首帧和 BMP。图片长边按最多 1,280 像素解码，远程图片须手动在浏览器中打开。
+
+验收时先打开一份 Markdown，检查轻量阅读的大纲、表格和正文查找。切到编辑，修改并保存带中文和 CRLF 的文档。随后用其他编辑器保存同一文件，确认窗口显示重新加载提示，过期保存被拒绝，另存为仍可保留当前内容。选择“完整排版”后最小化超过 8 秒，再恢复并检查阅读位置。关闭文档后可重新打开并切换多次，观察预览进程回收情况。
 
 在 Windows 上可采样当前场景的私有工作集与私有提交量。先退出其他 EasyMarkdown 实例，再启动待测实例，每个阶段使用相同采样参数。
 
 ```powershell
+.\scripts\check-windows-startup.ps1 -Executable .\dist\windows-x64\EasyMarkdown.exe
 $app = Start-Process .\dist\windows-x64\EasyMarkdown.exe -PassThru
-.\scripts\measure-windows-memory.ps1 -ProcessId $app.Id
+.\scripts\measure-windows-memory.ps1 -ProcessId $app.Id -ExpectNoWebView2
 ```
 
-脚本按应用及其子进程统计。排版加载后检查输出中的 `WebView2Processes`，确认包含当前预览的辅助进程。分别测量启动空闲、无图排版、含图排版、源码编辑及关闭文档后的占用。
+启动检查在 Windows 图形会话验证空窗、命令行随文档启动和网页进程数。采样脚本分别显示应用主进程、网页进程及整个进程组。空白启动、默认阅读和原文编辑用 `-ExpectNoWebView2` 核对网页进程数。测量完整排版时省略此参数，核对 `WebView2Processes` 确认包含预览进程。退出其他实例后，可用旧版运行同样的文档和采样命令对照。
 
 ## 常用操作
 
@@ -269,8 +272,9 @@ Examples/                 可直接打开的示例
 | `AppKit`、`TextKit` | 由 macOS 14 及以上系统提供 | macOS 文本编辑、查找替换、撤销重做与文本排版 |
 | `WKWebView` | 由 macOS 14 及以上系统提供 | macOS 文档阅读与实时预览 |
 | `Sparkle` | 2.10.1 | macOS 应用更新检查、下载与安装 |
-| `C#`、`WPF` | .NET 10 | Windows 窗口、原文阅读、编辑和文档管理 |
-| `WebView2` | Evergreen 运行时 | Windows 排版阅读 |
+| `C#`、`WPF` | .NET 10 | Windows 窗口、轻量阅读、编辑和文档管理 |
+| `Markdig` | 1.6.0 | Windows 轻量阅读的 Markdown 解析 |
+| `WebView2` | Evergreen 运行时 | Windows 完整排版 |
 | `JavaScript`、`HTML`、`CSS` | 使用各平台网页控件支持的标准 | 两个平台的预览交互和阅读样式 |
 | `marked` | 15.0.12 | 解析 Markdown 文档 |
 | `DOMPurify` | 3.3.0 | 清理排版内容中的网页元素与属性 |

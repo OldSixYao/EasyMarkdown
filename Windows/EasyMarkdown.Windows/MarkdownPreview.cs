@@ -28,11 +28,12 @@ internal sealed class MarkdownPreview : IDisposable
 
     private readonly string documentPath;
     private readonly PreviewImages images;
+    private readonly WebView2 webView;
     private readonly DispatcherTimer startupTimer = new() { Interval = TimeSpan.FromSeconds(15) };
     private bool disposed;
     private bool ready;
 
-    public WebView2 View { get; } = new() { Visibility = Visibility.Hidden, AllowExternalDrop = false };
+    public FrameworkElement View => webView;
     public bool Rendered { get; private set; }
     public event Action<string, JsonElement>? Message;
     public event Action<string>? Failed;
@@ -42,8 +43,9 @@ internal sealed class MarkdownPreview : IDisposable
     {
         this.documentPath = documentPath;
         images = new PreviewImages(Path.GetDirectoryName(documentPath)!);
-        startupTimer.Tick += (_, _) => Fail("排版预览启动超时，已切到原文。可点击“排版”重试。");
-        AutomationProperties.SetName(View, "文档排版预览");
+        webView = new WebView2 { Visibility = Visibility.Hidden, AllowExternalDrop = false };
+        startupTimer.Tick += (_, _) => Fail("完整排版启动超时。可点击“完整排版”重试。");
+        AutomationProperties.SetName(webView, "文档排版预览");
     }
 
     public async Task StartAsync()
@@ -56,16 +58,16 @@ internal sealed class MarkdownPreview : IDisposable
             var assets = Path.Combine(AppContext.BaseDirectory, "Reader");
             if (!File.Exists(Path.Combine(assets, "reader.html")))
             {
-                Fail("找不到离线预览资源。请解压完整应用包后重试排版。");
+                Fail("找不到离线预览资源。请解压完整应用包后重试。");
                 return;
             }
 
-            View.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = directory };
-            await View.EnsureCoreWebView2Async();
+            webView.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = directory };
+            await webView.EnsureCoreWebView2Async();
             if (disposed)
                 return;
 
-            var core = View.CoreWebView2;
+            var core = webView.CoreWebView2;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -86,27 +88,27 @@ internal sealed class MarkdownPreview : IDisposable
             core.NavigationCompleted += (_, e) =>
             {
                 if (!ready && !e.IsSuccess)
-                    Fail("离线排版页面无法加载，已切到原文。");
+                    Fail("离线排版页面无法加载。");
             };
             core.ProcessFailed += (_, e) =>
             {
                 if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or
                     CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
-                    Fail("排版进程无法继续运行，已切到原文。可点击“排版”重试。");
+                    Fail("排版进程已退出。可点击“完整排版”重试。");
             };
             core.Navigate(ReaderUrl);
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            Fail("缺少 WebView2 运行时，已切到原文。安装运行时后可点击“排版”重试。");
+            Fail("安装 WebView2 运行时后即可使用完整排版。");
         }
         catch (OperationCanceledException)
         {
-            Fail("排版预览初始化已结束，已切到原文。");
+            Fail("排版预览初始化已结束。");
         }
         catch (Exception error) when (error is COMException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            Fail($"排版预览无法启动，已切到原文。{error.Message}");
+            Fail($"排版预览无法启动。{error.Message}");
         }
     }
 
@@ -123,11 +125,11 @@ internal sealed class MarkdownPreview : IDisposable
             return;
         try
         {
-            View.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type, payload }, JsonOptions));
+            webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type, payload }, JsonOptions));
         }
         catch (Exception error) when (error is COMException or InvalidOperationException)
         {
-            Fail("与排版进程的连接已中断，已切到原文。");
+            Fail("与排版进程的连接已中断。");
         }
     }
 
@@ -135,7 +137,7 @@ internal sealed class MarkdownPreview : IDisposable
     {
         if (disposed)
             return;
-        var environment = View.CoreWebView2.Environment;
+        var environment = webView.CoreWebView2.Environment;
         if (Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort)
         {
             if (uri.Host == ReaderHost && ReaderPaths.Contains(uri.AbsolutePath))
@@ -172,11 +174,11 @@ internal sealed class MarkdownPreview : IDisposable
                 case "rendered" when ready:
                     Rendered = true;
                     startupTimer.Stop();
-                    View.Visibility = Visibility.Visible;
+                    webView.Visibility = Visibility.Visible;
                     Message?.Invoke(type, payload);
                     break;
                 case "renderFailed":
-                    Fail("文档排版失败，已切到原文。");
+                    Fail("完整排版失败。");
                     break;
                 case "copyCode":
                     CopyCode(payload);
@@ -267,11 +269,11 @@ internal sealed class MarkdownPreview : IDisposable
         disposed = true;
         startupTimer.Stop();
         images.Dispose();
-        if (View.CoreWebView2 is { } core)
+        if (webView.CoreWebView2 is { } core)
         {
             core.WebResourceRequested -= OnWebResourceRequested;
             core.WebMessageReceived -= OnWebMessageReceived;
         }
-        View.Dispose();
+        webView.Dispose();
     }
 }

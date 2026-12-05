@@ -18,6 +18,13 @@
       <Setter Property="MinHeight" Value="28" />
       <Setter Property="Margin" Value="0,0,4,0" />
     </Style>
+    <DataTemplate x:Key="EditorTemplate">
+      <TextBox BorderThickness="0" FontFamily="Consolas" FontSize="15" Padding="22,16"
+               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+               AcceptsReturn="True" AcceptsTab="True" IsReadOnly="True" IsUndoEnabled="False"
+               IsInactiveSelectionHighlightEnabled="True" AutomationProperties.Name="文档原文"
+               AutomationProperties.AutomationId="Editor" />
+    </DataTemplate>
   </Window.Resources>
   <Grid>
     <Grid.RowDefinitions>
@@ -35,9 +42,11 @@
           <Button x:Name="SaveButton" Content="保存" Click="OnSave" ToolTip="保存（Ctrl+S）" />
           <Button x:Name="SaveAsButton" Content="另存为…" Click="OnSaveAs" ToolTip="另存为（Ctrl+Shift+S）" />
           <Border Margin="4,3,10,3" Width="1" Background="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}" />
-          <ToggleButton x:Name="ReadingButton" Content="排版" Style="{StaticResource ModeButton}" Click="OnReading" />
+          <ToggleButton x:Name="ReadingButton" Content="阅读" Style="{StaticResource ModeButton}" Click="OnReading" />
           <ToggleButton x:Name="SourceButton" Content="原文" Style="{StaticResource ModeButton}" Click="OnSource" />
           <ToggleButton x:Name="EditButton" Content="编辑" Style="{StaticResource ModeButton}" Click="OnEdit" ToolTip="编辑（Ctrl+E）" />
+          <ToggleButton x:Name="FullPreviewButton" Content="完整排版" Style="{StaticResource ModeButton}" Click="OnFullPreview"
+                        ToolTip="启动网页预览，显示图片和代码高亮" />
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
           <Button x:Name="FindButton" Content="查找" Click="OnFind" ToolTip="查找（Ctrl+F）" />
@@ -94,11 +103,7 @@
         </StackPanel>
         <TextBlock x:Name="PreviewLoading" Text="正在打开排版预览…" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
         <Grid x:Name="PreviewHost" Visibility="Collapsed" />
-        <TextBox x:Name="Editor" Visibility="Collapsed" BorderThickness="0" FontFamily="Consolas" FontSize="15"
-                 Padding="22,16" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                 TextWrapping="Wrap" AcceptsReturn="True" AcceptsTab="True" IsReadOnly="True"
-                 UndoLimit="24" IsInactiveSelectionHighlightEnabled="True" TextChanged="OnEditorChanged"
-                 AutomationProperties.Name="文档原文" />
+        <Grid x:Name="DocumentHost" />
       </Grid>
     </Grid>
 

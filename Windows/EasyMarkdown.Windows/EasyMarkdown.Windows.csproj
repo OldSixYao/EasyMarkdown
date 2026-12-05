@@ -22,6 +22,7 @@
     <Content Include="Reader/reader.html;Reader/windows-reader.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(PkgMicrosoft_Web_WebView2)/LICENSE.txt;$(PkgMicrosoft_Web_WebView2)/NOTICE.txt" Condition="'$(PkgMicrosoft_Web_WebView2)' != ''"
           Link="ThirdParty/WebView2/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="ThirdParty/Markdig/LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="ReadProjectVersion" BeforeTargets="GetAssemblyVersion">
     <XmlPeek XmlInputPath="$(ProjectVersionFile)" Query="/plist/dict/key[text()='CFBundleShortVersionString']/following-sibling::*[1][self::string]/text()">

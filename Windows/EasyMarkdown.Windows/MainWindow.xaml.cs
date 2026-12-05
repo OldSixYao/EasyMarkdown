@@ -13,7 +13,7 @@ namespace EasyMarkdown.Windows;
 public partial class MainWindow : Window
 {
     private const string FileFilter = "Markdown 文档|*.md;*.markdown;*.mdown;*.mkd|文本及配置文件|*.txt;*.json;*.jsonc;*.xml;*.yml;*.yaml;*.toml;*.ini;*.conf;*.cfg;*.env;*.properties|所有文件|*.*";
-    private enum ViewMode { Reading, Source, Edit }
+    private enum ViewMode { Reading, Source, Edit, FullPreview }
 
     private readonly DispatcherTimer diskTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly DispatcherTimer findTimer = new() { Interval = TimeSpan.FromMilliseconds(125) };
@@ -22,9 +22,7 @@ public partial class MainWindow : Window
     private string? filePath;
     private string? fileVersion;
     private DocumentFormat format;
-    private string previewText = "";
-    private bool editorHasText;
-    private bool replacingEditorText;
+    private string readingText = "";
     private bool busy;
     private bool dirty;
     private bool closed;
@@ -37,19 +35,16 @@ public partial class MainWindow : Window
     private int findOffset;
     private ViewMode mode;
     private FileSystemWatcher? watcher;
+    private TextBox? editor;
+    private NativeMarkdownReader? nativeReader;
+    private double nativeOffset;
     private MarkdownPreview? preview;
     private JsonElement? readerPosition;
-
-    private sealed record Heading(string Id, string Title, int Level)
-    {
-        public Thickness Indent => new(5 + (Math.Clamp(Level, 1, 6) - 1) * 10, 3, 4, 3);
-    }
 
     public MainWindow(string? startupPath = null)
     {
         this.startupPath = startupPath;
         InitializeComponent();
-        Editor.MaxLength = DocumentFile.MaximumBytes;
         diskTimer.Tick += OnDiskCheck;
         findTimer.Tick += (_, _) => { findTimer.Stop(); Search(0); };
         minimizeTimer.Tick += (_, _) =>
@@ -61,7 +56,7 @@ public partial class MainWindow : Window
         RefreshControls();
     }
 
-    private string CurrentText => editorHasText ? Editor.Text : previewText;
+    private string CurrentText => editor?.Text ?? readingText;
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -198,15 +193,17 @@ public partial class MainWindow : Window
     private void SetDocument(string path, DocumentSnapshot snapshot, ViewMode nextMode, bool keepPosition = false)
     {
         ReleasePreview();
+        ReleaseNativeReader();
         ClearEditor();
         if (!keepPosition)
         {
             readerPosition = null;
+            nativeOffset = 0;
             HideFind(restoreFocus: false);
         }
         filePath = path;
         fileVersion = snapshot.Version;
-        previewText = snapshot.Text;
+        readingText = snapshot.Text;
         format = snapshot.Format;
         dirty = false;
         previewAllowed = DocumentFile.IsMarkdown(path) && DocumentFile.CanPreview(snapshot.Text);
@@ -219,11 +216,13 @@ public partial class MainWindow : Window
     private void ClearDocument()
     {
         ReleasePreview();
+        ReleaseNativeReader();
         ClearEditor();
         filePath = null;
         fileVersion = null;
-        previewText = "";
+        readingText = "";
         readerPosition = null;
+        nativeOffset = 0;
         dirty = false;
         previewAllowed = false;
         HideFind(restoreFocus: false);
@@ -236,13 +235,14 @@ public partial class MainWindow : Window
     private void OnReading(object sender, RoutedEventArgs e) => ShowMode(ViewMode.Reading);
     private void OnSource(object sender, RoutedEventArgs e) => ShowMode(ViewMode.Source);
     private void OnEdit(object sender, RoutedEventArgs e) => EnterEditor();
+    private void OnFullPreview(object sender, RoutedEventArgs e) => ShowMode(ViewMode.FullPreview);
 
     private void EnterEditor()
     {
         if (filePath is null || busy)
             return;
         ShowMode(ViewMode.Edit);
-        Editor.Focus();
+        editor?.Focus();
     }
 
     private void ShowMode(ViewMode nextMode, string? notice = null)
@@ -251,35 +251,57 @@ public partial class MainWindow : Window
             return;
 
         var text = CurrentText;
-        if (nextMode == ViewMode.Reading)
+        var markdownFile = DocumentFile.IsMarkdown(path);
+        Markdig.Syntax.MarkdownDocument? markdown = null;
+        if (nextMode == ViewMode.Reading && nativeReader is null)
         {
-            previewAllowed = DocumentFile.IsMarkdown(path) && DocumentFile.CanPreview(text);
+            if (markdownFile)
+                markdown = LightweightMarkdown.TryParse(text);
+            if (markdown is null)
+            {
+                nextMode = ViewMode.Source;
+                if (markdownFile)
+                    notice ??= "文档超过轻量排版上限，正在显示完整原文。";
+            }
+        }
+        else if (nextMode == ViewMode.FullPreview)
+        {
+            previewAllowed = markdownFile && DocumentFile.CanPreview(text);
             if (!previewAllowed)
             {
                 nextMode = ViewMode.Source;
-                if (DocumentFile.IsMarkdown(path))
-                    notice = "文档超过排版上限，正在显示完整原文。";
+                if (markdownFile)
+                    notice ??= "文档超过完整排版上限，正在显示原文。";
             }
         }
+
         mode = nextMode;
-        if (mode == ViewMode.Reading)
-        {
-            previewText = text;
-            ClearEditor();
-            if (preview is null && WindowState != WindowState.Minimized)
-                StartPreview(path);
-        }
-        else
-        {
+        if (mode != ViewMode.FullPreview)
             ReleasePreview();
-            if (!editorHasText)
-            {
-                SetEditorText(text);
-                Editor.TextWrapping = DocumentFile.CanPreview(text) ? TextWrapping.Wrap : TextWrapping.NoWrap;
-                editorHasText = true;
-                previewText = "";
-            }
-            Editor.Visibility = Visibility.Visible;
+        if (mode != ViewMode.Reading)
+            ReleaseNativeReader();
+
+        switch (mode)
+        {
+            case ViewMode.Reading:
+                readingText = text;
+                ClearEditor();
+                if (markdown is not null)
+                    ShowNativeReader(markdown);
+                break;
+            case ViewMode.FullPreview:
+                readingText = text;
+                ClearEditor();
+                if (preview is null && WindowState != WindowState.Minimized)
+                    StartPreview(path);
+                break;
+            default:
+                if (editor is null)
+                {
+                    editor = CreateEditor(text);
+                    readingText = "";
+                }
+                break;
         }
         SetStatus(notice);
         RefreshControls();
@@ -288,31 +310,89 @@ public partial class MainWindow : Window
 
     private void ClearEditor()
     {
-        if (editorHasText)
-            SetEditorText("");
-        editorHasText = false;
-        Editor.Visibility = Visibility.Collapsed;
+        if (editor is not { } instance)
+            return;
+        editor = null;
+        instance.TextChanged -= OnEditorChanged;
+        instance.IsUndoEnabled = false;
+        instance.Clear();
+        DocumentHost.Children.Remove(instance);
     }
 
-    private void SetEditorText(string text)
+    private TextBox CreateEditor(string text)
     {
-        replacingEditorText = true;
-        Editor.IsUndoEnabled = false;
-        Editor.Text = text;
-        // Set the limit with undo disabled, before WPF starts an input or composition group.
-        Editor.UndoLimit = (int)Math.Clamp(4L * 1024 * 1024 / Math.Max(1, text.Length * 2L), 1, 24);
-        Editor.IsUndoEnabled = true;
-        replacingEditorText = false;
+        var template = (DataTemplate)FindResource("EditorTemplate");
+        var instance = (TextBox)template.LoadContent();
+        instance.Text = text;
+        instance.TextWrapping = DocumentFile.CanPreview(text) ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        instance.MaxLength = DocumentFile.MaximumBytes;
+        instance.UndoLimit = (int)Math.Clamp(4L * 1024 * 1024 / Math.Max(1, text.Length * 2L), 1, 24);
+        instance.TextChanged += OnEditorChanged;
+        DocumentHost.Children.Add(instance);
+        return instance;
     }
 
     private void OnEditorChanged(object sender, TextChangedEventArgs e)
     {
-        if (filePath is null || replacingEditorText || mode != ViewMode.Edit || dirty)
+        if (filePath is null || !ReferenceEquals(sender, editor) || mode != ViewMode.Edit || dirty)
             return;
         dirty = true;
         previewAllowed = DocumentFile.IsMarkdown(filePath);
         SetStatus();
         RefreshControls();
+    }
+
+    private void ShowNativeReader(Markdig.Syntax.MarkdownDocument markdown)
+    {
+        var active = new NativeMarkdownReader(markdown);
+        nativeReader = active;
+        active.ActiveHeadingChanged += heading =>
+        {
+            if (ReferenceEquals(nativeReader, active))
+                SetActiveHeading(heading);
+        };
+        active.Status += SetStatus;
+        if (nativeOffset > 0)
+        {
+            var offset = nativeOffset;
+            active.Loaded += RestoreOffset;
+
+            void RestoreOffset(object sender, RoutedEventArgs e)
+            {
+                active.Loaded -= RestoreOffset;
+                if (ReferenceEquals(nativeReader, active))
+                    active.ScrollToVerticalOffset(offset);
+            }
+        }
+        SetOutline(active.Headings);
+        SetActiveHeading(active.Headings.FirstOrDefault());
+        DocumentHost.Children.Add(active);
+    }
+
+    private void ReleaseNativeReader()
+    {
+        if (nativeReader is not { } active)
+            return;
+        nativeOffset = active.VerticalOffset;
+        nativeReader = null;
+        active.Status -= SetStatus;
+        DocumentHost.Children.Remove(active);
+        SetOutline(null);
+    }
+
+    private void SetOutline(IReadOnlyList<OutlineHeading>? headings)
+    {
+        OutlineList.ItemsSource = headings;
+        OutlinePane.Visibility = headings is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SetActiveHeading(OutlineHeading? heading)
+    {
+        settingActiveHeading = true;
+        OutlineList.SelectedItem = heading;
+        if (heading is not null)
+            OutlineList.ScrollIntoView(heading);
+        settingActiveHeading = false;
     }
 
     private void StartPreview(string path)
@@ -335,7 +415,7 @@ public partial class MainWindow : Window
         active.Failed += message => Dispatcher.InvokeAsync(() =>
         {
             if (ReferenceEquals(preview, active))
-                ShowMode(ViewMode.Source, message);
+                ShowMode(ViewMode.Reading, message);
         });
         _ = active.StartAsync();
     }
@@ -350,8 +430,7 @@ public partial class MainWindow : Window
         active.Dispose();
         PreviewHost.Visibility = Visibility.Collapsed;
         PreviewLoading.Visibility = Visibility.Collapsed;
-        OutlineList.ItemsSource = null;
-        OutlinePane.Visibility = Visibility.Collapsed;
+        SetOutline(null);
     }
 
     private void HandlePreviewMessage(MarkdownPreview active, string type, JsonElement payload)
@@ -359,24 +438,19 @@ public partial class MainWindow : Window
         switch (type)
         {
             case "ready":
-                active.Render(previewText, readerPosition);
+                active.Render(readingText, readerPosition);
                 break;
             case "rendered":
                 PreviewLoading.Visibility = Visibility.Collapsed;
                 Search(0);
                 break;
             case "headings":
-                OutlineList.ItemsSource = payload.EnumerateArray().Select(item => new Heading(
-                    item.GetProperty("id").GetString()!, item.GetProperty("title").GetString()!, item.GetProperty("level").GetInt32())).ToArray();
-                OutlinePane.Visibility = OutlineList.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                SetOutline(payload.EnumerateArray().Select(item => new OutlineHeading(
+                    item.GetProperty("title").GetString()!, item.GetProperty("level").GetInt32(), item.GetProperty("id").GetString())).ToArray());
                 break;
             case "activeHeading":
                 var id = payload.GetString();
-                settingActiveHeading = true;
-                OutlineList.SelectedItem = OutlineList.Items.OfType<Heading>().FirstOrDefault(heading => heading.Id == id);
-                if (OutlineList.SelectedItem is { } selected)
-                    OutlineList.ScrollIntoView(selected);
-                settingActiveHeading = false;
+                SetActiveHeading(OutlineList.Items.OfType<OutlineHeading>().FirstOrDefault(heading => heading.Anchor == id));
                 break;
             case "position":
                 readerPosition = payload.Clone();
@@ -384,21 +458,23 @@ public partial class MainWindow : Window
             case "found" when payload.GetProperty("request").GetInt32() == findRequest && FindBar.IsVisible:
                 var count = payload.GetProperty("count").GetInt32();
                 var index = payload.GetProperty("index").GetInt32();
-                FindCount.Text = FindBox.Text.Length == 0 ? "" : count == 0 ? "无匹配" : $"第 {index + 1} 处 / 共 {count} 处";
+                FindCount.Text = FormatSearchMatch(FindBox.Text, count, index);
                 break;
             case "shortcut":
                 var command = payload.GetString();
                 DispatchFromPreview(active, () => _ = HandleShortcutAsync(command));
                 break;
             case "editRequest":
-                DispatchFromPreview(active, () =>
-                {
-                    if (!busy && MessageBox.Show(this, "当前是只读模式，要开始编辑吗？", "开始编辑", MessageBoxButton.OKCancel,
-                        MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK)
-                        EnterEditor();
-                });
+                DispatchFromPreview(active, PromptToEdit);
                 break;
         }
+    }
+
+    private void PromptToEdit()
+    {
+        if (!busy && MessageBox.Show(this, "当前是只读模式，要开始编辑吗？", "开始编辑", MessageBoxButton.OKCancel,
+                MessageBoxImage.Question, MessageBoxResult.Cancel) == MessageBoxResult.OK)
+            EnterEditor();
     }
 
     private void DispatchFromPreview(MarkdownPreview active, Action action)
@@ -413,14 +489,21 @@ public partial class MainWindow : Window
 
     private void OnHeadingSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (!settingActiveHeading && OutlineList.SelectedItem is Heading heading)
-            preview?.JumpTo(heading.Id);
+        if (settingActiveHeading || OutlineList.SelectedItem is not OutlineHeading heading)
+            return;
+        if (heading.Target is not null)
+            nativeReader?.JumpTo(heading);
+        else if (heading.Anchor is { } anchor)
+            preview?.JumpTo(anchor);
     }
 
     private void OnFind(object sender, RoutedEventArgs e) => OpenFind();
     private void OnFindNext(object sender, RoutedEventArgs e) => Search(1);
     private void OnFindPrevious(object sender, RoutedEventArgs e) => Search(-1);
     private void OnCloseFind(object sender, RoutedEventArgs e) => HideFind();
+
+    private static string FormatSearchMatch(string query, int count, int index) =>
+        query.Length == 0 ? "" : count == 0 ? "无匹配" : $"第 {index + 1} 处 / 共 {count} 处";
 
     private void OpenFind()
     {
@@ -439,12 +522,15 @@ public partial class MainWindow : Window
         findOffset = 0;
         FindCount.Text = "";
         preview?.Find("", ++findRequest, 0);
+        nativeReader?.Find("", 0);
         if (restoreFocus)
         {
             if (preview is { Rendered: true } active)
                 active.View.Focus();
-            else if (Editor.IsVisible)
-                Editor.Focus();
+            else if (nativeReader is not null)
+                nativeReader.Focus();
+            else
+                editor?.Focus();
         }
     }
 
@@ -471,14 +557,20 @@ public partial class MainWindow : Window
             active.Find(query, ++findRequest, findOffset);
             return;
         }
-        if (!editorHasText || query.Length == 0)
+        if (nativeReader is { } reader)
+        {
+            var (count, matchIndex) = reader.Find(query, direction);
+            FindCount.Text = FormatSearchMatch(query, count, matchIndex);
+            return;
+        }
+        if (editor is not { } textBox || query.Length == 0)
         {
             FindCount.Text = "";
             return;
         }
 
-        var text = Editor.Text;
-        var start = Math.Min(text.Length, Editor.SelectionStart + (direction > 0 ? Editor.SelectionLength : 0));
+        var text = textBox.Text;
+        var start = Math.Min(text.Length, textBox.SelectionStart + (direction > 0 ? textBox.SelectionLength : 0));
         var index = direction < 0
             ? text.AsSpan(0, start).LastIndexOf(query.AsSpan(), StringComparison.OrdinalIgnoreCase)
             : text.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
@@ -487,10 +579,10 @@ public partial class MainWindow : Window
         FindCount.Text = index < 0 ? "无匹配" : "已定位匹配项";
         if (index < 0)
             return;
-        Editor.Select(index, query.Length);
-        var line = Editor.GetLineIndexFromCharacterIndex(index);
+        textBox.Select(index, query.Length);
+        var line = textBox.GetLineIndexFromCharacterIndex(index);
         if (line >= 0)
-            Editor.ScrollToLine(line);
+            textBox.ScrollToLine(line);
     }
 
     private async void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -504,6 +596,8 @@ public partial class MainWindow : Window
             command = "escape";
         else if (e.Key == Key.Enter && FindBox.IsKeyboardFocused)
             command = shift ? "previous" : "next";
+        else if (e.Key == Key.Enter && modifiers == ModifierKeys.None && nativeReader?.IsKeyboardFocused == true)
+            command = "editRequest";
         else if (modifiers is ModifierKeys.Control or (ModifierKeys.Control | ModifierKeys.Shift))
             command = e.Key switch
             {
@@ -528,6 +622,7 @@ public partial class MainWindow : Window
             case "saveAs": await RunFileActionAsync(async () => { await SaveAsync(saveAs: true); }); break;
             case "close": await CloseDocumentAsync(); break;
             case "edit": EnterEditor(); break;
+            case "editRequest": PromptToEdit(); break;
             case "find": OpenFind(); break;
             case "escape" when FindBar.IsVisible: HideFind(); break;
             case "previous": Search(-1); break;
@@ -598,7 +693,7 @@ public partial class MainWindow : Window
             return;
         }
         minimizeTimer.Stop();
-        if (mode == ViewMode.Reading && filePath is { } path && preview is null)
+        if (mode == ViewMode.FullPreview && filePath is { } path && preview is null)
             StartPreview(path);
     }
 
@@ -654,15 +749,23 @@ public partial class MainWindow : Window
     {
         var hasDocument = filePath is not null;
         var available = hasDocument && !busy;
+        var markdownFile = filePath is not null && DocumentFile.IsMarkdown(filePath);
         OpenButton.IsEnabled = WelcomeOpenButton.IsEnabled = !busy;
         SaveButton.IsEnabled = available && dirty;
         SaveAsButton.IsEnabled = CloseButton.IsEnabled = FindButton.IsEnabled = ReloadButton.IsEnabled = available;
         SourceButton.IsEnabled = EditButton.IsEnabled = available;
-        ReadingButton.IsEnabled = available && previewAllowed;
+        ReadingButton.IsEnabled = available && markdownFile;
+        FullPreviewButton.IsEnabled = available && (previewAllowed || mode == ViewMode.Edit && markdownFile);
         ReadingButton.IsChecked = hasDocument && mode == ViewMode.Reading;
         SourceButton.IsChecked = hasDocument && mode == ViewMode.Source;
         EditButton.IsChecked = hasDocument && mode == ViewMode.Edit;
-        Editor.IsReadOnly = !available || mode != ViewMode.Edit;
+        FullPreviewButton.IsChecked = hasDocument && mode == ViewMode.FullPreview;
+        if (editor is { } textBox)
+        {
+            textBox.IsReadOnly = !available || mode != ViewMode.Edit;
+            if (available && mode == ViewMode.Edit && !textBox.IsUndoEnabled)
+                textBox.IsUndoEnabled = true;
+        }
         Title = hasDocument ? $"{Path.GetFileName(filePath)}{(dirty ? " *" : "")} — EasyMarkdown" : "EasyMarkdown";
         var encoding = format.Encoding switch
         {
@@ -698,5 +801,7 @@ public partial class MainWindow : Window
         watcher?.Dispose();
         watcher = null;
         ReleasePreview();
+        ReleaseNativeReader();
+        ClearEditor();
     }
 }
