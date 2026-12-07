@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">
+    <ForceImportBeforeCppProps>$(MSBuildThisFileDirectory)WindowsSdk.props</ForceImportBeforeCppProps>
+    <ForceImportAfterCppTargets>@sdk_root_xml@/build/native/Microsoft.Windows.SDK.cpp.targets</ForceImportAfterCppTargets>
+  </PropertyGroup>
+</Project>

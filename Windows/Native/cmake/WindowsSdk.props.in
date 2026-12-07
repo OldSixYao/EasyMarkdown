@@ -1,0 +1,7 @@
+<Project>
+  <Import Project="@sdk_root_xml@/build/native/Microsoft.Windows.SDK.cpp.props" />
+  <Import Project="@sdk_x64_root_xml@/build/native/Microsoft.Windows.SDK.cpp.x64.props" />
+  <PropertyGroup>
+    <RCToolPath>$(WindowsSDKVersionedBinRoot)\x64</RCToolPath>
+  </PropertyGroup>
+</Project>

@@ -55,6 +55,68 @@ $app = Start-Process .\dist\windows-x64\EasyMarkdown.exe -PassThru
 
 启动检查在 Windows 图形会话验证空窗、命令行随文档启动和网页进程数。采样脚本分别显示应用主进程、网页进程及整个进程组。空白启动、默认阅读和原文编辑用 `-ExpectNoWebView2` 核对网页进程数。测量完整排版时省略此参数，核对 `WebView2Processes` 确认包含预览进程。退出其他实例后，可用旧版运行同样的文档和采样命令对照。
 
+### Windows 原生开发预览
+
+x64 原生开发预览使用 Win32、Scintilla、DirectWrite 和 Direct2D。可从文件选择器、拖放和命令行同时打开多份文档。Markdown 默认使用完整排版，包含标题、大纲、表格、代码高亮、文档链接、可折叠区块和图片。可从“文档”菜单切换轻量阅读或原文。完整排版超过 50 万个 UTF-16 码元时显示限定长度的纯文本预览，原文和编辑视图保留全文。文件上限为 24 MiB，支持 UTF-8 和带字节序标记的 UTF-16。
+
+`Ctrl+E` 进入编辑，完成时保存并返回此前视图。`Ctrl+Shift+E` 切换源码与预览分栏，`Ctrl+F` 查找，`Ctrl+H` 替换，`F3` 和 `Shift+F3` 跳转匹配项。`Ctrl+S` 保存，`Ctrl+Shift+S` 另存为，`Ctrl+W` 关闭文档，`Ctrl+Tab` 切换标签。`Ctrl+N` 打开起始窗口，显示最近打开的文档。焦点在源码时，用 `F6` 或 `Shift+F6` 到命令栏，再用 `Tab` 导航。默认编辑器和更新检查可从“文件”菜单进入。
+
+在“设置 → 外观”选择浅色、深色或跟随系统，点击确定后，已打开的文档窗口和起始窗口会一起换色，之后打开的应用对话框也使用该配色。Windows 高对比度优先。打开和另存为的系统文件选择器及原生更新进度窗口使用 Windows 的配色。
+
+在“文件 → 默认编辑器”中选择“设置所选类型”或“设置全部类型”，可直接为尚未关联的后缀设置默认编辑器。已有默认应用等需系统确认的后缀会保留在待设置清单，并打开 Windows 默认应用。Windows 10 可进入“按应用设置默认值”，选择 EasyMarkdown 后点击“管理”，按清单逐项确认。切回 EasyMarkdown 后，列表会重新读取实际关联，待设置清单会移除已完成的后缀。
+
+在不同目录打开新版后，点击任一设置按钮会把 EasyMarkdown 已有的登记更新至当前副本。此前通过该登记关联的文件会用当前副本打开。
+
+检测到文件内容在磁盘上变化时，前台文档会询问是否更新。后台、最小化或被对话框挡住的文档会等到可交互时再询问。同一外部内容拒绝一次后，可从冲突提示中查看外部版本、重新加载或另存。
+
+文档窗口在后台约 30 秒后释放 Markdown 视口的排版缓存、绘制目标和已解码图片。仍可见的后台窗口保留低分辨率画面，隐藏窗口在重新显示时恢复。切回后保留阅读位置、选区、当前查找项、折叠状态与横向滚动位置。分栏内的源码编辑继续沿用原控件和撤销记录。
+
+完整排版支持 PNG、JPEG、BMP、TIFF、ICO、GIF、WebP、AVIF、HEIF 和 SVG。动画 PNG、AVIF 和 HEIC 图像序列可直接播放。静态 AVIF 与 HEIF 支持透明通道、裁剪和旋转。本地图片及远程响应上限为 64 MiB，位图按最大帧尺寸和帧数计算，最多 3,200 万像素和 300 帧。解码位图的长边最多 1,280 像素。正文按原图比例换算，在栏宽和 16,384 个逻辑像素的高度内显示。每份文档与它的外部版本预览合计最多持有 32 张、128 MiB 的预览像素与动画帧，整个应用最多 64 张、256 MiB。外部版本打开时优先加载其图片，关闭后恢复正文加载。每个视图的待接收结果最多 16 MiB。源图片每份文档最多同时读取一张，整个应用最多同时读取两张。可见图片优先加载，缓存释放后会重新尝试暂缓的图片。动画超出可用缓存时展示首帧。远程图片默认关闭。
+
+SVG 支持常见图形、内嵌样式、滤镜、蒙版、平铺填充、沿路径文字，以及数据地址内嵌的 PNG、JPEG、GIF 和 WebP。内嵌 GIF、WebP 和动画 PNG 可按帧时序播放。矢量源上限为 2 MiB，复杂图形需通过引用和离屏像素预算检查。内置声明式动画支持颜色、透明度、位置、变换、沿路径移动，以及路径轮廓和顶点变形。动画可按其他动画的开始、结束或指定循环时刻接续。常见数值和变换支持相对值、叠加及重复累积。CSS 关键帧支持常见颜色、透明度和二维变换，也支持延迟、反向、交替和循环。声明式动画和 CSS 关键帧均可改变描边的虚线长度。动画源上限为 128 KiB，首次播放和重复周期合计最多一小时。较长时间线保留原时长并减少采样，超出帧数、绘制或缓存预算时展示静态预览。持续累积的动画最多预览前 8 秒。
+
+固定构建使用 Visual Studio Build Tools 2026 18.12.1 的 MSVC 14.52 x64 工具和 CMake 4.5.1。首次配置会下载并校验两个 `10.0.28000.3231` 版 Windows SDK 包，以及 Scintilla 5.7.0、MD4C 0.6.0、Lexilla 5.6.0 和 libwebp 1.6.0，将依赖缓存到 `.build/windows-native/dependencies/`。构建时从 `scripts/Info.plist` 写入版本和构建号。 [构建工具固定版本](https://learn.microsoft.com/zh-cn/visualstudio/releases/2026/release-history) · [CMake 4.5.1](https://github.com/Kitware/CMake/releases/tag/v4.5.1)
+
+扩展 SVG 使用静态链接的 `resvg 0.50.0`。首次配置还原固定版 Rust 1.96.0 并按 `Cargo.lock` 核对依赖。构建在依赖缓存中对已校验的 `usvg 0.50.0` 应用样式层叠修复，并加入独立于源属性的根视口参数。后续编译离线使用缓存。用户运行程序无需另装 Rust。可通过 `cmake --build` 的 `--target EasyMarkdownSvgUnit` 运行离屏渲染模块的单元回归。 [渲染器源码](https://github.com/linebender/resvg/tree/v0.50.0)
+
+AVIF 静态链接 `libavif 1.4.2` 和 `dav1d 1.5.5` 的解码部分。配置阶段校验源码文件和压缩包的 SHA-256，并复用本地缓存。用户运行程序无需安装 AV1 解码扩展。 [libavif 源码](https://github.com/AOMediaCodec/libavif/tree/v1.4.2) · [dav1d 源码](https://code.videolan.org/videolan/dav1d/-/tree/1.5.5)
+
+HEIF 通过静态链接的 `heifer 0.13.0` 解码，运行时无需额外安装 HEVC 组件。照片按阅读尺寸输出，图像序列按原有帧时长播放。依赖随 `Cargo.lock` 固定，许可合并到 `SVG-RENDERER-LICENSES.txt`。 [Heifer 源码](https://github.com/HarpeLm/Heifer)
+
+```powershell
+cmake -S .\Windows\Native --preset windows-x64
+cmake --build .\.build\windows-native\x64 --config Release --parallel 1 -- /nodeReuse:false
+ctest --test-dir .\.build\windows-native\x64 -C Release --parallel 1 --output-on-failure
+cmake --install .\.build\windows-native\x64 --config Release --prefix .\dist\windows-native-x64
+.\dist\windows-native-x64\EasyMarkdown.exe .\Examples\欢迎使用.md
+```
+
+`windows-x64-local` 预设使用本机安装的 Visual Studio 2026，最低 MSVC 14.51。使用该预设时，将构建目录改为 `.build/windows-native/x64-local`，将安装目录改为 `dist/windows-native-x64-local`。MSVC 14.51 使用 C++23 预览模式。两个预设使用相同的 Windows SDK 和 Scintilla 版本。
+
+窗口回归使用 `EasyMarkdownIsolatedDesktop.exe` 在独立桌面运行。测试窗口、偏好和文件使用隔离资源，系统输入桌面保持当前状态。在无图形会话的环境中，可给 `ctest` 加 `-LE desktop` 运行无窗口回归。
+
+完整排版支持 HTML 表格跨行、跨列与嵌套，也支持表格内折叠区块、嵌套列表、引用、预格式化代码以及 `id` 锚点。引用和列表内有匹配结束标签的表格可以跨空行，构建时从固定版 MD4C 源码生成支持此行为的解析器。图片按正文位置排版，表格中的图片受所在列宽约束。单独指定 HTML 图片的宽度或高度时，另一边按原图比例计算。宽表格和长代码行出现时，阅读窗格底部会显示横向滚动条，也可在相应内容上按住 `Shift` 滚动鼠标滚轮。一个表格的各行同步横移，内表可独立滚动。定位到视口外的文字时，阅读器自动横移。跳转到折叠正文的锚点会展开对应区块，辅助功能可查询并切换展开状态。
+
+SVG 的 `calcMode="paced"` 支持标量、颜色及常见二维变换。`animateMotion` 可使用本地路径、坐标序列、起止坐标和偏移，并可用 `keyPoints` 与 `keyTimes` 指定路径上的播放位置。渐变色标与泛光可分别动画颜色和透明度。声明式滤镜动画支持偏移、双轴模糊、数值列表等参数，样式关键帧可插值常见滤镜函数。
+
+SVG 内的 `@media` 和 `<style media>` 可使用 `prefers-color-scheme` 与 `prefers-reduced-motion`，分别匹配阅读器当前外观和 Windows 的界面动画设置。静态预览、动画和本地原图副本使用同一条件。减少动态效果时，由图中声明的样式决定画面。
+
+宽高、方向和宽高比条件按每张 SVG 在正文或表格中的最终显示尺寸求值。只提供 `viewBox` 比例时，默认显示尺寸等比适配 300 × 150 的矩形。`viewBox` 也可用声明式动画改变图中取景，正文继续使用原有图片尺寸。
+
+调整阅读窗格时，响应式图片在新尺寸解码期间继续显示上一幅位图。受到图片缓存额度限制时，会释放上一幅位图并重新请求。
+
+离散颜色、离散路径位置与 CSS 阶梯动画按关键时刻采样。跳变时刻与循环边界计入同一帧数预算。窗口定时器晚到时会按顺序补进度，极短的多个帧可能在同一次重绘中合并。
+
+#### Windows 原生版打包与更新
+
+```powershell
+py -3 scripts/prepare-windows-release.py --source .\dist\windows-native-x64 --destination .\dist\windows-native-package
+```
+
+脚本校验内嵌版本，并生成包含应用和许可文件的压缩 ZIP 及校验和。更新程序支持压缩包和旧的无压缩包，并限制解压后的大小。面向 `0.1.52` 及更早的更新程序提供过渡包时，打包命令加 `--stored`。为发布构建启用签名更新时，在配置阶段传入 `-DEASYMARKDOWN_WINDOWS_UPDATE_PUBLIC_KEY=<128 位十六进制字符>`，对应 P-256 公钥的两个坐标。打包时安装 Python 的 `cryptography` 并提供 `--signing-key` 指向仓库外的匹配 PEM 私钥。打包生成 `windows-v1.txt` 和 `EasyMarkdown-<版本>-windows-<架构>-notes-v1.txt`。版本说明取自 `CHANGELOG.md` 当前版本的要点。
+
+发布时将 ZIP、校验和及对应的签名版本说明上传到同一版本的 GitHub 发布页。确认 ZIP 可下载后，再将签名清单原样放入 `updates/windows-v1.txt`。应用通过固定的 HTTPS 更新源验签，下载确认中的说明也须匹配版本、构建号、架构及安装包摘要。旧版本没有独立说明时，下载和安装流程仍可使用。预览构建未配置公钥时，更新入口显示当前配置状态。
+
 ## 常用操作
 
 通过菜单“EasyMarkdown → 关于 EasyMarkdown”可以查看应用图标、当前版本与构建号，并点击 GitHub 仓库链接访问项目。
@@ -272,10 +334,12 @@ Examples/                 可直接打开的示例
 | `AppKit`、`TextKit` | 由 macOS 14 及以上系统提供 | macOS 文本编辑、查找替换、撤销重做与文本排版 |
 | `WKWebView` | 由 macOS 14 及以上系统提供 | macOS 文档阅读与实时预览 |
 | `Sparkle` | 2.10.1 | macOS 应用更新检查、下载与安装 |
-| `C#`、`WPF` | .NET 10 | Windows 窗口、轻量阅读、编辑和文档管理 |
-| `Markdig` | 1.6.0 | Windows 轻量阅读的 Markdown 解析 |
-| `WebView2` | Evergreen 运行时 | Windows 完整排版 |
-| `JavaScript`、`HTML`、`CSS` | 使用各平台网页控件支持的标准 | 两个平台的预览交互和阅读样式 |
+| `C++23`、Win32、DirectWrite、Direct2D | Windows 10 22H2 及以上 | Windows 原生窗口、阅读排版及绘制 |
+| Scintilla、MD4C | 5.7.0、0.6.0 | Windows 原生版的源码编辑及 Markdown 解析 |
+| Rust、resvg | 1.96.0、0.50.0 | Windows 原生版的离屏矢量渲染与动画 |
+| `C#`、`WPF` | .NET 10 | Windows 旧版的窗口、阅读和编辑 |
+| Markdig、WebView2 | 1.6.0、Evergreen 运行时 | Windows 旧版的轻量阅读和完整排版 |
+| `JavaScript`、`HTML`、`CSS` | 使用网页控件支持的标准 | macOS 与 Windows 旧版的预览交互和阅读样式 |
 | `marked` | 15.0.12 | 解析 Markdown 文档 |
 | `DOMPurify` | 3.3.0 | 清理排版内容中的网页元素与属性 |
 | `highlight.js` | 11.11.1 | 代码语法高亮 |

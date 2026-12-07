@@ -1,0 +1,32 @@
+[package]
+name = "easymarkdown-svg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+data-url = "=0.3.2"
+gif = "0.14.1"
+heifer = { version = "=0.13.0", default-features = false, features = ["heic"] }
+heifer-isobmff = "=0.13.0"
+image-webp = "0.2.4"
+kurbo = "=0.13.1"
+miniz_oxide = "=0.9.1"
+png = "0.18.1"
+resvg = { version = "=0.50.0", default-features = false, features = ["raster-images", "text"] }
+roxmltree = { version = "=0.21.1", default-features = false, features = ["positions", "std"] }
+simplecss = "=0.2.2"
+svgtypes = "=0.16.2"
+zune-jpeg = "0.5.9"
+
+[patch.crates-io]
+usvg = { path = "../../../.build/windows-native/dependencies/usvg-cascade/usvg-0.50.0" }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"

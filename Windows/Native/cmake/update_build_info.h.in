@@ -1,0 +1,11 @@
+#pragma once
+
+#include "platform/update_feed.h"
+
+namespace easymarkdown::app::update_build {
+
+inline constexpr auto version = platform::updates::Version{@version_major@, @version_minor@, @version_patch@, @build_number@};
+inline constexpr wchar_t release_name[] = L"@version_name@";
+inline constexpr char release_key[] = "@EASYMARKDOWN_WINDOWS_UPDATE_PUBLIC_KEY@";
+
+} // namespace easymarkdown::app::update_build
