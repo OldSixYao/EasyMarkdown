@@ -41,6 +41,9 @@ enum class WindowCommand : unsigned short {
     select_all,
     welcome,
     new_tab,
+    workspace_reading,
+    workspace_edit_source,
+    workspace_edit_split,
 };
 
 inline constexpr unsigned short open_button_id = 201;
@@ -73,6 +76,13 @@ inline constexpr unsigned short workspace_save_id = 234;
 inline constexpr unsigned short workspace_done_id = 235;
 inline constexpr unsigned short workspace_status_id = 236;
 inline constexpr unsigned short first_welcome_recent_id = 237;
+inline constexpr unsigned short workspace_reading_id = 241;
+inline constexpr unsigned short workspace_source_id = 242;
+inline constexpr unsigned short workspace_source_edit_id = 243;
+inline constexpr unsigned short outline_label_id = 244;
+inline constexpr unsigned short welcome_title_id = 245;
+inline constexpr unsigned short welcome_hint_id = 246;
+inline constexpr unsigned short welcome_recent_label_id = 247;
 inline constexpr unsigned short first_recent_id = 1180;
 inline constexpr unsigned short clear_recent_id = 1193;
 

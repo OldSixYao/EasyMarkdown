@@ -44,6 +44,7 @@ private:
     static constexpr UINT_PTR draft_timer = 4;
     static constexpr UINT_PTR reload_timer = 5;
     static constexpr UINT_PTR formatting_timer = 6;
+    static constexpr UINT_PTR outline_timer = 7;
     static constexpr UINT editor_scrolled = WM_APP + 46;
 
     using SourcePosition = platform::ReadingPosition;
@@ -57,6 +58,17 @@ private:
         std::size_t current{reader::no_current_match};
         bool source_truncated{};
         bool stale{true};
+    };
+
+    struct OutlineHeading {
+        std::wstring title;
+        std::size_t source_offset;
+        std::size_t block;
+        unsigned level;
+
+        [[nodiscard]] bool same_label(const OutlineHeading& other) const noexcept {
+            return level == other.level && title == other.title;
+        }
     };
 
     struct ReloadRequest {
@@ -170,7 +182,7 @@ private:
     void schedule_history_timer(WorkspaceHistory::Schedule deadline) const noexcept;
     void refresh_recent();
     void update_welcome_recents();
-    void layout_welcome(RECT client, UINT dpi) const noexcept;
+    void layout_welcome(RECT client, UINT dpi) noexcept;
     [[nodiscard]] bool recent_command(unsigned command);
 
     [[nodiscard]] HWND document_view() const noexcept;
@@ -207,17 +219,25 @@ private:
     void scroll_editor_to(std::intptr_t offset) noexcept;
     void configure_dividers() noexcept;
     void sync_preview_notice() noexcept;
-    void layout_panes(RECT client, int top, UINT dpi) const noexcept;
+    void layout_panes(RECT client, int top, UINT dpi) noexcept;
     void update_divider_drag(int x, bool commit) noexcept;
     bool cancel_divider_drag() noexcept;
     static LRESULT CALLBACK divider_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
         UINT_PTR subclass, DWORD_PTR data) noexcept;
 
+    [[nodiscard]] bool outline_uses_source() const noexcept;
+    [[nodiscard]] bool outline_available() const noexcept;
+    [[nodiscard]] bool outline_visible() const noexcept;
+    void create_outline_controls() noexcept;
+    [[nodiscard]] std::vector<OutlineHeading> collect_outline() const;
     void rebuild_outline();
+    void schedule_source_outline() noexcept;
+    void refresh_source_outline();
     void toggle_outline();
     void sync_outline();
     void activate_heading();
-    [[nodiscard]] bool outline_visible() const noexcept;
+    [[nodiscard]] std::optional<std::size_t> current_outline_row(std::size_t row);
+    [[nodiscard]] HWND create_search_field(UINT_PTR id, PCWSTR label, std::size_t limit) noexcept;
     [[nodiscard]] bool create_find_controls() noexcept;
     [[nodiscard]] bool create_replace_controls() noexcept;
     void show_find();
@@ -231,7 +251,7 @@ private:
     void reveal_match(SearchMove move);
     void reveal_uncounted_source_match(SearchMove move);
     void update_find_count() const;
-    [[nodiscard]] int layout_find(RECT client, int top, UINT dpi) const noexcept;
+    [[nodiscard]] int layout_find(RECT client, int top, UINT dpi) noexcept;
 
     [[nodiscard]] HWND add_control(PCWSTR type, PCWSTR title, DWORD style, UINT_PTR id, DWORD exstyle = 0) const noexcept;
 
@@ -247,6 +267,10 @@ private:
     void update_title() const;
     void update_font() noexcept;
     void layout() noexcept;
+    void paint_workspace(HDC dc) const noexcept;
+    [[nodiscard]] HBRUSH color_workspace_control(UINT message, HDC dc, HWND control) const noexcept;
+    [[nodiscard]] std::optional<LRESULT> draw_workspace_button(const NMHDR& notice) const noexcept;
+    void draw_outline_item(const DRAWITEMSTRUCT& item) const noexcept;
     void report_file_error(const wchar_t* title, const document::FileError& error);
 
     HINSTANCE instance_;
@@ -254,6 +278,9 @@ private:
     HWND window_{};
     HWND tab_origin_{};
     HWND open_button_{};
+    HWND welcome_title_{};
+    HWND welcome_hint_{};
+    HWND welcome_recent_label_{};
     std::array<HWND, 4> welcome_recent_buttons_{};
     HWND change_notice_{};
     HWND reload_button_{};
@@ -261,6 +288,7 @@ private:
     HWND external_save_as_button_{};
     HWND editing_toolbar_{};
     HWND outline_{};
+    HWND outline_label_{};
     HWND split_divider_{};
     HWND outline_divider_{};
     struct DividerDrag {
@@ -278,6 +306,7 @@ private:
     HWND replace_input_{};
     HWND replace_one_{};
     HWND replace_all_{};
+    HWND workspace_tooltip_{};
     HMENU file_menu_{};
     HMENU edit_menu_{};
     HMENU document_menu_{};
@@ -285,10 +314,19 @@ private:
     HMENU window_menu_{};
     HACCEL accelerators_{};
     HFONT font_{};
+    HFONT label_font_{};
+    HFONT welcome_font_{};
+    RECT welcome_icon_{};
+    RECT sidebar_bounds_{};
+    RECT find_frame_{};
+    RECT replace_frame_{};
+    int toolbar_bottom_{};
+    int panes_top_{};
     bool operation_in_progress_{};
     bool external_preview_open_{};
     bool disk_check_needed_{};
     bool outline_enabled_{true};
+    bool source_outline_pending_{};
     bool find_visible_{};
     bool replace_visible_{};
     EditFieldState find_edit_state_;
@@ -313,7 +351,7 @@ private:
     std::unique_ptr<editor::ScintillaEditor> editor_;
     std::unique_ptr<editor::ScintillaEditor> source_preview_;
     std::unique_ptr<reader::MarkdownReader> reader_;
-    std::vector<std::size_t> headings_;
+    std::vector<OutlineHeading> headings_;
     SearchResults search_;
     platform::ChangeMonitor monitor_;
     DocumentStatus status_;

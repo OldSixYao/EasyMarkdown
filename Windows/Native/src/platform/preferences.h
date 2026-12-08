@@ -3,6 +3,7 @@
 #include <expected>
 #include <filesystem>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 
@@ -22,6 +23,7 @@ struct Preferences {
     bool document_tabs_enabled{true};
     bool remote_images{false};
     bool automatic_updates{true};
+    std::wstring font_family;
 
     bool operator==(const Preferences&) const = default;
 };

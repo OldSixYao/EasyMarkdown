@@ -1,4 +1,5 @@
 #include "reader/reader_layout.h"
+#include "platform/document_fonts.h"
 
 #include <algorithm>
 #include <bit>
@@ -152,7 +153,7 @@ ReaderLayout::ReaderLayout(const document::MarkdownDocument& model) : model_(&mo
     ComPtr<IUnknown> shared;
     if (SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &shared))
         && SUCCEEDED(shared.As(&factory_))) {
-        factory_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        factory_->CreateTextFormat(platform::default_document_font_family, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL, 13.0F, L"", &ui_text_);
     }
     collect_units();
@@ -162,7 +163,7 @@ ReaderLayout::ReaderLayout(const document::MarkdownDocument& model) : model_(&mo
 ReaderLayout::ReaderLayout(const document::MarkdownDocument& model, const ReaderLayout& settings)
     : model_(&model), factory_(settings.factory_), ui_text_(settings.ui_text_), nested_offsets_(settings.nested_offsets_), canvas_width_(settings.canvas_width_),
       content_left_(settings.content_left_), content_width_(settings.content_width_), maximum_width_(settings.maximum_width_),
-      font_size_(settings.font_size_), full_(settings.full_), image_feedback_(settings.image_feedback_) {
+      font_size_(settings.font_size_), font_family_(settings.font_family_), full_(settings.full_), image_feedback_(settings.image_feedback_) {
     collect_units();
     for (auto it = std::size_t{}; it < settings.flow_.size();) {
         const auto& previous = settings.flow_[it];
@@ -290,10 +291,17 @@ void ReaderLayout::resize(float width) {
     reset_heights();
 }
 
-bool ReaderLayout::set_formatting(float font_size, float maximum_width) {
+bool ReaderLayout::set_formatting(float font_size, float maximum_width, const std::wstring& font_family) {
     font_size = std::clamp(font_size, 12.0F, 36.0F);
-    if (font_size_ == font_size && maximum_width_ == maximum_width) return false;
+    const auto family = platform::document_font_available(font_family) ? std::wstring_view(font_family) : std::wstring_view{};
+    if (font_size_ == font_size && maximum_width_ == maximum_width && font_family_ == family) return false;
     font_size_ = font_size;
+    font_family_ = family;
+    if (maximum_width_ == maximum_width || canvas_width_ == 0.0F) {
+        maximum_width_ = maximum_width;
+        reset_heights();
+        return true;
+    }
     maximum_width_ = maximum_width;
     const float width = canvas_width_;
     canvas_width_ = 0.0F;
@@ -555,8 +563,10 @@ TextRunLayout ReaderLayout::make_run(const MarkdownBlock& block, std::size_t sta
     run.text->SetFontSize(font_size(block), full);
     run.text->SetFontWeight(font_weight(block, header), full);
     run.text->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, run.height, run.height * 0.77F);
-    if (block.kind == BlockKind::code || block.kind == BlockKind::plain_text) {
+    if (block.kind == BlockKind::code) {
         run.text->SetFontFamilyName(L"Consolas", full);
+    } else if (!font_family_.empty()) {
+        run.text->SetFontFamilyName(font_family_.c_str(), full);
     }
     for (const auto& span : block.spans) {
         const auto first = std::max(span.start, start);

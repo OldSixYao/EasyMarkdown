@@ -121,10 +121,11 @@ void format_content(PreviewState& state) {
     const auto dark = platform::resolve_appearance(preferences.appearance) == platform::Appearance::dark;
     if (state.reader) {
         state.reader->set_formatting(static_cast<float>(preferences.reader_font_size),
-            static_cast<float>(platform::reader_width_dips(preferences.reader_width)), dark);
+            static_cast<float>(platform::reader_width_dips(preferences.reader_width)), dark, preferences.font_family);
         state.reader->set_remote_images_allowed(preferences.remote_images);
     } else if (state.source) {
-        state.source->set_appearance(static_cast<float>(preferences.editor_font_size), preferences.show_line_numbers, dark);
+        state.source->set_appearance(static_cast<float>(preferences.editor_font_size), preferences.show_line_numbers, dark,
+            preferences.font_family);
     }
 }
 

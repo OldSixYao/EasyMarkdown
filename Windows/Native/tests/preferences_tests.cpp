@@ -91,10 +91,13 @@ void defaults_and_round_trip() {
     const auto defaults = platform::load_preferences(file);
     check(defaults == Preferences{}, "missing file should use defaults");
     check(defaults.reader_font_size == 16 && defaults.editor_font_size == 14, "default font sizes");
+    check(defaults.font_family.empty(), "default shared font family");
     check(defaults.show_line_numbers && defaults.document_tabs_enabled && !defaults.remote_images,
         "default switches");
-    check(platform::save_preferences(file, customized()).has_value(), "save Unicode preference path");
-    check(platform::load_preferences(file) == customized(), "all settings should survive reload");
+    auto settings = customized();
+    settings.font_family = L"微软雅黑";
+    check(platform::save_preferences(file, settings).has_value(), "save Unicode preference path and font family");
+    check(platform::load_preferences(file) == settings, "all settings should survive reload");
     check(platform::save_preferences(file, defaults).has_value(), "replace the saved settings");
     check(platform::load_preferences(file) == defaults, "reload the replacement settings");
     check(std::distance(fs::directory_iterator(file.parent_path()), fs::directory_iterator{}) == 1,
@@ -115,6 +118,13 @@ void invalid_values_and_newer_files() {
           16, 24, false, true, true }, "recover each valid field from a partial preference file");
     {
         std::ofstream output(file, std::ios::binary);
+        output << "version=1\nfont-family=Times New Roman\nfont-family=\xc3\x28\n"
+               << "font-family=" << std::string(130, 'x') << '\n';
+    }
+    const auto fonts = platform::load_preferences(file);
+    check(fonts.font_family == L"Times New Roman", "ignore malformed or oversized font names");
+    {
+        std::ofstream output(file, std::ios::binary);
         output << "version=20\nappearance=dark\nreader-font-size=23\n";
     }
     check(platform::load_preferences(file) == Preferences{}, "unknown file format should use defaults");
@@ -125,6 +135,31 @@ void invalid_values_and_newer_files() {
     check(platform::load_preferences(file) == Preferences{}, "limit preference input size");
 }
 
+void legacy_font_preferences_migrate() {
+    const TemporaryDirectory fixture;
+    const auto file = fixture.directory / L"preferences.ini";
+    const auto load_family = [&](std::string_view entries) {
+        {
+            std::ofstream output(file, std::ios::binary);
+            output << "version=1\n" << entries;
+        }
+        return platform::load_preferences(file).font_family;
+    };
+    check(load_family("reader-font-family=Times New Roman\neditor-font-family=Verdana\n") == L"Times New Roman" &&
+        load_family("editor-font-family=Verdana\nreader-font-family=Times New Roman\n") == L"Times New Roman",
+        "the legacy reading font takes precedence regardless of file order");
+    check(load_family("editor-font-family=Verdana\n") == L"Verdana" &&
+        load_family("reader-font-family=\neditor-font-family=Verdana\n") == L"Verdana" &&
+        load_family("reader-font-family=\xc3\x28\neditor-font-family=Verdana\n") == L"Verdana",
+        "preserve the legacy source font when the reading preference is empty, invalid or missing");
+    check(load_family("font-family=Arial\nreader-font-family=Times New Roman\neditor-font-family=Verdana\n") == L"Arial",
+        "use the shared preference in a file that also contains older settings");
+    check(load_family("font-family=\nreader-font-family=Times New Roman\n").empty(),
+        "the explicit shared default takes precedence over the legacy reading choice");
+    check(load_family("font-family=\xc3\x28\nreader-font-family=Times New Roman\n") == L"Times New Roman",
+        "ignore a malformed shared font without losing a valid legacy choice");
+}
+
 void rejected_saves_leave_the_previous_settings() {
     const TemporaryDirectory fixture;
     const auto file = fixture.directory / L"preferences.ini";
@@ -133,6 +168,9 @@ void rejected_saves_leave_the_previous_settings() {
     invalid.reader_font_size = 0;
     const auto result = platform::save_preferences(file, invalid);
     check(!result && result.error() == std::errc::invalid_argument, "reject invalid settings before saving");
+    auto line_break = customized();
+    line_break.font_family = L"Consolas\nremote-images=0";
+    check(!platform::save_preferences(file, line_break), "reject separator characters in font names before saving");
     check(platform::load_preferences(file) == customized(), "invalid save overwrote preferences");
     const auto wrong_location = platform::save_preferences(file / L"child.ini", Preferences{});
     check(!wrong_location, "report uncreatable directory");
@@ -206,12 +244,13 @@ void exercise_accepted_dialog(DialogTest& test, HWND dialog) {
     const auto appearance = get_control(dialog, app::SettingsControl::appearance);
     const auto language = get_control(dialog, app::SettingsControl::language);
     const auto reader_width = get_control(dialog, app::SettingsControl::reader_width);
+    const auto font = get_control(dialog, app::SettingsControl::font_family);
     const auto reader_size = get_control(dialog, app::SettingsControl::reader_font_size);
     const auto editor_size = get_control(dialog, app::SettingsControl::editor_font_size);
     const auto line_numbers = get_control(dialog, app::SettingsControl::line_numbers);
     const auto tabs = get_control(dialog, app::SettingsControl::document_tabs);
     const auto images = get_control(dialog, app::SettingsControl::remote_images);
-    const std::array tab_order{appearance, language, reader_width, reader_size, editor_size, line_numbers, tabs, images,
+    const std::array tab_order{appearance, language, reader_width, font, reader_size, editor_size, line_numbers, tabs, images,
         GetDlgItem(dialog, IDOK), GetDlgItem(dialog, IDCANCEL)};
     for (std::size_t index = 0; index < tab_order.size(); ++index) {
         const auto current = tab_order[index];
@@ -268,7 +307,8 @@ void real_native_dialog() {
     DialogTest accept{owner, L"Settings", true, true};
     active_dialog_test = &accept;
     auto accepted = app::show_settings_dialog(owner, Preferences{}, AppLanguage::english,
-        { true, true, true, true, true, true, true });
+        {.appearance = true, .language = true, .reader_size = true, .editor_size = true,
+         .line_numbers = true, .document_tabs = true, .remote_images = true, .font_family = true});
     const bool focus_after_accept = GetFocus() == trigger;
     DialogTest cancel{owner, L"設定"};
     active_dialog_test = &cancel;
@@ -767,6 +807,7 @@ int main(int count, char* arguments[]) {
         } else {
             defaults_and_round_trip();
             invalid_values_and_newer_files();
+            legacy_font_preferences_migrate();
             rejected_saves_leave_the_previous_settings();
             loaded_settings_are_atomic();
             width_and_interface_language();

@@ -63,6 +63,8 @@ x64 原生开发预览使用 Win32、Scintilla、DirectWrite 和 Direct2D。可�
 
 在“设置 → 外观”选择浅色、深色或跟随系统，点击确定后，已打开的文档窗口和起始窗口会一起换色，之后打开的应用对话框也使用该配色。Windows 高对比度优先。打开和另存为的系统文件选择器及原生更新进度窗口使用 Windows 的配色。
 
+在“文件 → 设置”中选择“文档字体”，确定后，已打开文档的阅读、原文和源码窗格会使用同一个字体。阅读字号和源码字号可分别调整。选择“默认”可恢复默认文档字体。
+
 在“文件 → 默认编辑器”中选择“设置所选类型”或“设置全部类型”，可直接为尚未关联的后缀设置默认编辑器。已有默认应用等需系统确认的后缀会保留在待设置清单，并打开 Windows 默认应用。Windows 10 可进入“按应用设置默认值”，选择 EasyMarkdown 后点击“管理”，按清单逐项确认。切回 EasyMarkdown 后，列表会重新读取实际关联，待设置清单会移除已完成的后缀。
 
 在不同目录打开新版后，点击任一设置按钮会把 EasyMarkdown 已有的登记更新至当前副本。此前通过该登记关联的文件会用当前副本打开。
@@ -109,13 +111,29 @@ SVG 内的 `@media` 和 `<style media>` 可使用 `prefers-color-scheme` 与 `pr
 
 #### Windows 原生版打包与更新
 
+先运行上一节的构建及 `cmake --install`。使用 Inno Setup 6.7.4 的 `ISCC.exe` 生成首次安装包。 [编译器及语言文件来源](https://github.com/jrsoftware/issrc/tree/is-6_7_4)
+
 ```powershell
-py -3 scripts/prepare-windows-release.py --source .\dist\windows-native-x64 --destination .\dist\windows-native-package
+$compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+py -3 scripts/prepare-windows-release.py --source .\dist\windows-native-x64 --destination .\dist\windows-native-package --iscc $compiler
 ```
 
-脚本校验内嵌版本，并生成包含应用和许可文件的压缩 ZIP 及校验和。更新程序支持压缩包和旧的无压缩包，并限制解压后的大小。面向 `0.1.52` 及更早的更新程序提供过渡包时，打包命令加 `--stored`。为发布构建启用签名更新时，在配置阶段传入 `-DEASYMARKDOWN_WINDOWS_UPDATE_PUBLIC_KEY=<128 位十六进制字符>`，对应 P-256 公钥的两个坐标。打包时安装 Python 的 `cryptography` 并提供 `--signing-key` 指向仓库外的匹配 PEM 私钥。打包生成 `windows-v1.txt` 和 `EasyMarkdown-<版本>-windows-<架构>-notes-v1.txt`。版本说明取自 `CHANGELOG.md` 当前版本的要点。
+脚本核对应用内嵌版本，从同一批应用和许可文件生成 `EasyMarkdown-<版本>-windows-x64-setup.exe`、`EasyMarkdown-<版本>-windows-x64.zip` 及两者的 `SHA256SUMS.txt`。省略 `--iscc` 可单独生成 ZIP。面向 `0.1.52` 及更早的更新程序提供过渡 ZIP 时加 `--stored`。
 
-发布时将 ZIP、校验和及对应的签名版本说明上传到同一版本的 GitHub 发布页。确认 ZIP 可下载后，再将签名清单原样放入 `updates/windows-v1.txt`。应用通过固定的 HTTPS 更新源验签，下载确认中的说明也须匹配版本、构建号、架构及安装包摘要。旧版本没有独立说明时，下载和安装流程仍可使用。预览构建未配置公钥时，更新入口显示当前配置状态。
+首次安装包按当前用户安装，默认目录为 `%LOCALAPPDATA%\Programs\EasyMarkdown`，支持简体中文、繁体中文和英文。卸载入口与快捷方式指向固定路径。应用内升级替换其中的 `bin` 子目录，应用内的关于页面显示升级后版本。Windows 已安装应用列表的版本随首次安装或手动重装更新。卸载会清理应用文件和完整的更新备份，用户配置和文档保留在原处。
+
+按当前用户正常运行安装器时，已有的 EasyMarkdown 打开方式会指向新安装的程序，用户已选的默认应用和自定义类型继续沿用。卸载时，打开方式仍指向本次安装且先前登记的旧副本可用时，会恢复旧入口。以管理员权限运行安装器或卸载器时，打开方式可在应用的「文件 → 默认编辑器」中调整。
+
+正式构建需传入 `-DEASYMARKDOWN_WINDOWS_UPDATE_PUBLIC_KEY=<128 位十六进制字符>`，使用与长期保管的 P-256 私钥匹配的公钥。打包时安装 Python 的 `cryptography`，在同一命令附加 `--signing-key` 并指定仓库外的 PEM 私钥。签名产物包括 `windows-v1.txt` 和 `EasyMarkdown-<版本>-windows-x64-notes-v1.txt`，说明取自 `CHANGELOG.md` 当前章节。发布时在同一版本的 GitHub 发布页上传首次安装包、ZIP、校验和及签名版本说明。确认 ZIP 可下载后，再将签名清单原样放入 `updates/windows-v1.txt`。应用检查较新构建，下载时验证签名和压缩包摘要。预览构建未配置公钥时，更新入口显示配置状态。首次安装包可另用 Windows 代码签名证书签名，签名后需重新计算该文件的校验和。
+
+可在无现有 EasyMarkdown 安装登记和开始菜单入口的测试账户运行安装验收。脚本使用临时目录，检查快捷方式、卸载登记及程序文件和 ZIP 内容一致。下面示例使用 `windows-x64` 构建目录，按实际版本改写 `$release`。
+
+```powershell
+$release = '0.1.77'
+$base = ".\dist\windows-native-package\EasyMarkdown-$release-windows-x64"
+.\Windows\Native\tests\check-native-installer.ps1 -Installer "$base-setup.exe" -Archive "$base.zip" `
+  -DesktopLauncher .\.build\windows-native\x64\Release\EasyMarkdownIsolatedDesktop.exe
+```
 
 ## 常用操作
 

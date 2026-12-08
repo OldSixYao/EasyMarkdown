@@ -92,9 +92,9 @@ target_link_libraries(EasyMarkdownLocalization PRIVATE EasyMarkdownBuildOptions)
 
 add_library(EasyMarkdownTheme STATIC
     src/platform/window_theme.cpp src/platform/window_theme_controls.cpp src/platform/menu_theme.cpp
-    src/platform/task_dialog_theme.cpp)
+    src/platform/task_dialog_theme.cpp src/platform/workspace_appearance.cpp src/platform/document_fonts.cpp)
 target_include_directories(EasyMarkdownTheme PUBLIC src)
-target_link_libraries(EasyMarkdownTheme PRIVATE EasyMarkdownBuildOptions EasyMarkdownLocalization comctl32 dwmapi uxtheme)
+target_link_libraries(EasyMarkdownTheme PRIVATE EasyMarkdownBuildOptions EasyMarkdownLocalization comctl32 dwrite dwmapi uxtheme)
 
 add_library(EasyMarkdownDocument STATIC
     src/document/code_highlight.cpp
@@ -203,11 +203,13 @@ add_executable(EasyMarkdown WIN32
     src/app/document_actions.cpp
     src/app/document_format_job.cpp
     src/app/view_actions.cpp
+    src/app/document_outline.cpp
     src/app/search_outline.cpp
     src/app/split_workspace.cpp
     src/app/editing_toolbar.cpp
     src/app/workspace_edit_menu.cpp
     src/app/workspace_toolbar.cpp
+    src/app/workspace_chrome.cpp
     src/app/settings_dialog.cpp
     src/app/settings_associations.cpp
     src/app/document_status.cpp
@@ -377,6 +379,9 @@ if(BUILD_TESTING)
     find_program(powershell_executable NAMES powershell.exe REQUIRED)
     add_isolated_desktop_test(native-window 90 "${powershell_executable}" -NoProfile -ExecutionPolicy Bypass
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-native-window.ps1"
+        -Executable "$<TARGET_FILE:EasyMarkdown>")
+    add_isolated_desktop_test(native-plain-text-appearance 30 "${powershell_executable}" -NoProfile -ExecutionPolicy Bypass
+        -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/plain-text-appearance-check.ps1"
         -Executable "$<TARGET_FILE:EasyMarkdown>")
     add_isolated_desktop_test(native-navigation-window 45 "${powershell_executable}" -NoProfile -ExecutionPolicy Bypass
         -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-document-navigation.ps1"

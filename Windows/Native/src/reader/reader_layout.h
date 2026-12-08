@@ -129,7 +129,7 @@ public:
     [[nodiscard]] HorizontalGeometry horizontal_geometry(std::size_t unit, const UnitLayout& area, std::uint32_t table) const noexcept;
 
     void resize(float width);
-    bool set_formatting(float font_size, float maximum_width);
+    bool set_formatting(float font_size, float maximum_width, const std::wstring& font_family = {});
     void set_full(bool enabled);
     void clear_images();
     void discard_effects() noexcept;
@@ -189,6 +189,7 @@ private:
     float content_left_{30.0F}, content_width_{700.0F};
     float maximum_width_{760.0F};
     float font_size_{16.0F};
+    std::wstring font_family_;
     bool full_{};
     bool image_feedback_{};
 };

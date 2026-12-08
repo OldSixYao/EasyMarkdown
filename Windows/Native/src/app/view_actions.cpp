@@ -116,6 +116,7 @@ bool MainWindow::install_document(std::filesystem::path path, document::Document
     const ViewMode default_mode = markdown ? ViewMode::full : ViewMode::source;
     const auto requested = preserve_position && session_ ? session_->mode : default_mode;
     const auto before_edit = preserve_position && session_ ? session_->view_before_edit : default_mode;
+    const auto reading_mode = preserve_position && session_ ? session_->reading_mode : ViewMode::full;
     const bool split = requested == ViewMode::split;
     auto next_reader = markdown && (is_rendered(requested) || split)
         ? new_reader(snapshot.text, split ? ViewMode::full : requested, path) : nullptr;
@@ -136,7 +137,7 @@ bool MainWindow::install_document(std::filesystem::path path, document::Document
     }
     session_ = DocumentSession{
         .path = std::move(path), .format = snapshot.format, .version = snapshot.version, .mode = mode,
-        .view_before_edit = before_edit, .markdown = markdown,
+        .view_before_edit = before_edit, .reading_mode = reading_mode, .markdown = markdown,
         .source = !next_editor ? std::move(snapshot.text) : std::string{},
     };
     ++reload_binding_;
@@ -199,6 +200,7 @@ void MainWindow::switch_view(ViewMode requested) {
     source_preview_.reset();
     stop_split_refresh();
     session_->mode = mode;
+    if (is_rendered(mode)) session_->reading_mode = mode;
     refresh_workspace(position);
 }
 

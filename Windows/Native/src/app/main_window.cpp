@@ -61,9 +61,7 @@ MainWindow::~MainWindow() {
     if (accelerators_) {
         DestroyAcceleratorTable(accelerators_);
     }
-    if (font_) {
-        DeleteObject(font_);
-    }
+    for (const auto font : {font_, label_font_, welcome_font_}) if (font) DeleteObject(font);
 }
 
 bool MainWindow::create() noexcept {
@@ -128,12 +126,15 @@ bool MainWindow::handle_key(const MSG& message) {
         PostMessageW(window_, WM_COMMAND, command_id(WindowCommand::replace_one), 0);
         return true;
     }
-    if (!control && key == VK_RETURN &&
-        workspace_toolbar_.command(message.hwnd, static_cast<unsigned>(GetDlgCtrlID(message.hwnd)))) {
-        if (!repeated) {
-            PostMessageW(message.hwnd, BM_CLICK, 0, 0);
+    if (!control && key == VK_RETURN && message.hwnd) {
+        const auto control_id = GetDlgCtrlID(message.hwnd);
+        const bool find_button = std::ranges::contains(
+            std::array{find_previous_, find_next_, find_close_, find_replace_, replace_one_, replace_all_}, message.hwnd);
+        if (control_id == new_document_tab_button_id || find_button ||
+            workspace_toolbar_.command(message.hwnd, static_cast<unsigned>(control_id))) {
+            if (!repeated && IsWindowEnabled(message.hwnd)) PostMessageW(message.hwnd, BM_CLICK, 0, 0);
+            return true;
         }
-        return true;
     }
     if (!control && key == VK_TAB) {
         if (reader_ && message.hwnd == reader_->handle() && reader_->tab_action(shift)) {
@@ -252,6 +253,10 @@ LRESULT MainWindow::dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
             finish_formatting();
             return 0;
         }
+        if (wparam == outline_timer) {
+            refresh_source_outline();
+            return 0;
+        }
         break;
     case WM_SETFOCUS:
         SetFocus(session_ ? document_view() : open_button_);
@@ -305,29 +310,38 @@ LRESULT MainWindow::dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
         apply_preferences(application_.preferences());
+        if (message != WM_THEMECHANGED) layout();
         break;
+    case WM_ERASEBKGND:
+        return TRUE;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(window_, &paint);
+        if (dc) paint_workspace(dc);
+        EndPaint(window_, &paint);
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        paint_workspace(reinterpret_cast<HDC>(wparam));
+        return 0;
+    case WM_CTLCOLORLISTBOX:
+    case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC:
-        if (workspace_toolbar_.is_status(reinterpret_cast<HWND>(lparam))) {
-            const auto dc = reinterpret_cast<HDC>(wparam);
-            HIGHCONTRASTW contrast{sizeof(contrast)};
-            const bool high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-                (contrast.dwFlags & HCF_HIGHCONTRASTON);
-            const COLORREF background = GetSysColor(COLOR_WINDOW);
-            const bool bright_background = GetRValue(background) + GetGValue(background) + GetBValue(background) >= 600;
-            SetTextColor(dc, !high_contrast && bright_background ? RGB(143, 63, 12) : GetSysColor(COLOR_WINDOWTEXT));
-            SetBkColor(dc, background);
-            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
-        }
-        if (reinterpret_cast<HWND>(lparam) == change_notice_ || reinterpret_cast<HWND>(lparam) == find_count_) {
-            const auto dc = reinterpret_cast<HDC>(wparam);
-            SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-            SetBkColor(dc, GetSysColor(COLOR_WINDOW));
-            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        if (const auto brush = color_workspace_control(message, reinterpret_cast<HDC>(wparam), reinterpret_cast<HWND>(lparam))) {
+            return reinterpret_cast<LRESULT>(brush);
         }
         break;
+    case WM_DRAWITEM: {
+        const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+        if (wparam == workspace_status_id) workspace_toolbar_.draw_status(item);
+        else if (wparam == outline_id) draw_outline_item(item);
+        else break;
+        return TRUE;
+    }
     case WM_NOTIFY: {
         const auto* notice = reinterpret_cast<const NMHDR*>(lparam);
         if (notice) {
+            if (const auto draw = draw_workspace_button(*notice)) return *draw;
             if (const auto draw = handle_editing_toolbar_draw(*notice)) return *draw;
         }
         if (notice && handle_editing_toolbar_menu(window_, *notice)) {
@@ -346,6 +360,7 @@ LRESULT MainWindow::dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
                 cancel_formatting();
                 schedule_find(SearchMove::keep_position);
                 schedule_split_refresh();
+                schedule_source_outline();
                 schedule_draft();
                 break;
             case editor::EditorEvent::trim_undo:
@@ -353,6 +368,7 @@ LRESULT MainWindow::dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
                 cancel_formatting();
                 schedule_find(SearchMove::keep_position);
                 schedule_split_refresh();
+                schedule_source_outline();
                 schedule_draft();
                 PostMessageW(window_, deferred_undo_trim, 0, reinterpret_cast<LPARAM>(notice->hwndFrom));
                 break;
@@ -363,6 +379,9 @@ LRESULT MainWindow::dispatch(UINT message, WPARAM wparam, LPARAM lparam) {
                 if (split_active() && split_sync_) {
                     PostMessageW(window_, editor_scrolled, 0, reinterpret_cast<LPARAM>(notice->hwndFrom));
                 }
+                [[fallthrough]];
+            case editor::EditorEvent::selection_changed:
+                if (outline_uses_source()) sync_outline();
                 break;
             case editor::EditorEvent::none: break;
             }
@@ -553,10 +572,11 @@ bool MainWindow::refresh_workspace_toolbar() noexcept {
     return workspace_toolbar_.update(window_, instance_, {
         .document = session_.has_value(),
         .markdown = session_ && session_->markdown,
-        .outline_available = reader_ && !headings_.empty(),
+        .outline_available = outline_available(),
         .outline_visible = outline_visible(),
         .find_visible = find_visible_,
         .editing = session_ && is_editable(session_->mode),
+        .source = session_ && session_->mode == ViewMode::source,
         .split = split_active(),
         .split_available = split_preview_view() != nullptr,
         .synchronize = split_sync_,
@@ -574,6 +594,9 @@ HWND MainWindow::add_control(PCWSTR type, PCWSTR title, DWORD style, UINT_PTR id
 bool MainWindow::create_contents() noexcept {
     open_button_ = add_control(L"BUTTON", tr(L"打开文件…"), WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
         open_button_id);
+    welcome_title_ = add_control(L"STATIC", application_name, SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, welcome_title_id);
+    welcome_hint_ = add_control(L"STATIC", tr(L"或将文件拖到此处"), SS_CENTER | SS_CENTERIMAGE, welcome_hint_id);
+    welcome_recent_label_ = add_control(L"STATIC", tr(L"最近文档"), SS_LEFT | SS_CENTERIMAGE, welcome_recent_label_id);
     if (!open_button_ || !create_menu()) {
         return false;
     }
@@ -700,7 +723,7 @@ void MainWindow::update_menu() noexcept {
     set_enabled(document_menu_, WindowCommand::read, has_document && session_->markdown);
     set_enabled(document_menu_, WindowCommand::full, has_document && session_->markdown);
     set_enabled(document_menu_, WindowCommand::source, has_document);
-    set_enabled(document_menu_, WindowCommand::toggle_outline, reader_ && !headings_.empty());
+    set_enabled(document_menu_, WindowCommand::toggle_outline, outline_available());
     set_enabled(document_menu_, WindowCommand::toggle_split, has_document);
     set_enabled(document_menu_, WindowCommand::synchronize_split, split_active() && split_preview_view());
     const bool multiple_tabs = application_.tabs().has_multiple_tabs(window_);
@@ -739,125 +762,6 @@ void MainWindow::update_title() const {
     std::wstring title = session_->modified ? L"* " : L"";
     title.append(session_->path.filename().native()).append(L" — ").append(application_name);
     SetWindowTextW(window_, title.c_str());
-}
-
-void MainWindow::update_font() noexcept {
-    NONCLIENTMETRICSW metrics{};
-    metrics.cbSize = sizeof(metrics);
-    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, GetDpiForWindow(window_))) {
-        return;
-    }
-    const HFONT next_font = CreateFontIndirectW(&metrics.lfMessageFont);
-    if (!next_font) {
-        return;
-    }
-    for (const HWND control : {open_button_, change_notice_, reload_button_, external_version_button_, external_save_as_button_,
-            outline_, preview_notice_, find_input_, find_previous_,
-            find_next_, find_count_, find_close_, find_replace_, replace_input_, replace_one_, replace_all_}) {
-        if (control) {
-            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(next_font), TRUE);
-        }
-    }
-    status_.set_font(next_font);
-    workspace_toolbar_.set_font(next_font);
-    for (const HWND button : welcome_recent_buttons_) if (button) SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(next_font), TRUE);
-    if (font_) {
-        DeleteObject(font_);
-    }
-    font_ = next_font;
-}
-
-void MainWindow::layout() noexcept {
-    cancel_divider_drag();
-    RECT client{};
-    GetClientRect(window_, &client);
-    const UINT dpi = GetDpiForWindow(window_);
-    static_cast<void>(refresh_workspace_toolbar());
-    sync_preview_notice();
-    if (!session_) {
-        layout_welcome(client, dpi);
-        return;
-    }
-    for (const HWND button : welcome_recent_buttons_) if (button) ShowWindow(button, SW_HIDE);
-    const int status_height = status_.layout(client, dpi);
-    client.bottom = std::max<LONG>(0, client.bottom - status_height);
-    int top = tab_attached_ ? application_.tabs().layout(window_, client, 0, dpi) : 0;
-    top = workspace_toolbar_.layout(client, top, dpi);
-    if (session_->disk_state != DiskState::current && change_notice_) {
-        const int inset = scale(10, dpi);
-        const int button_width = scale(application_.language() == platform::AppLanguage::english ? 124 : 104, dpi);
-        const int button_height = scale(27, dpi);
-        const bool changed = session_->disk_state == DiskState::changed;
-        const int available = static_cast<int>(client.right);
-        const int buttons_width = changed ? 3 * button_width + 2 * inset : button_width;
-        const bool stacked = available < buttons_width + scale(180, dpi);
-        const int notice_height = scale(stacked ? 28 : 42, dpi);
-        const int total_height = stacked ? notice_height + button_height + inset : notice_height;
-        const int button_y = top + (stacked ? notice_height : (notice_height - button_height) / 2);
-        int button_x = std::max(inset, available - buttons_width - inset);
-        MoveWindow(change_notice_, inset, top,
-            std::max(0, (stacked ? available : button_x) - 2 * inset), notice_height, TRUE);
-        if (changed) {
-            MoveWindow(external_version_button_, button_x, button_y, button_width, button_height, TRUE);
-            button_x += button_width + inset;
-            MoveWindow(reload_button_, button_x, button_y, button_width, button_height, TRUE);
-            button_x += button_width + inset;
-        }
-        MoveWindow(external_save_as_button_, button_x, button_y, button_width, button_height, TRUE);
-        top += total_height;
-    }
-    top += layout_editing_toolbar(editing_toolbar_, client, top, dpi);
-    top = layout_find(client, top, dpi);
-    layout_panes(client, top, dpi);
-}
-
-void MainWindow::set_disk_state(DiskState state) noexcept {
-    if (!session_ || (session_->disk_state == state && (state == DiskState::current || change_notice_))) {
-        return;
-    }
-    session_->disk_state = state;
-    if (state != DiskState::current) {
-        if (!change_notice_) {
-            change_notice_ = add_control(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, change_notice_id);
-        }
-        if (!reload_button_) {
-            reload_button_ = add_control(L"BUTTON", tr(L"重新加载"), BS_PUSHBUTTON | WS_TABSTOP,
-                reload_button_id);
-        }
-        if (!external_version_button_) {
-            external_version_button_ = add_control(L"BUTTON", tr(L"查看外部版本"), BS_PUSHBUTTON | WS_TABSTOP,
-                external_version_id);
-        }
-        if (!external_save_as_button_) {
-            external_save_as_button_ = add_control(L"BUTTON", tr(L"另存为"), BS_PUSHBUTTON | WS_TABSTOP, external_save_as_id);
-        }
-        for (const HWND control : {change_notice_, reload_button_, external_version_button_, external_save_as_button_}) {
-            if (control && font_) {
-                SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
-            }
-        }
-        PCWSTR message = L"文件在磁盘上已更改。";
-        if (state == DiskState::missing) {
-            message = L"文件已被移动或删除。";
-        } else if (state == DiskState::unavailable) {
-            message = L"暂时无法检查磁盘文件。";
-        }
-        SetWindowTextW(change_notice_, tr(message));
-        EnableWindow(reload_button_, state == DiskState::changed);
-    }
-    layout();
-    if (change_notice_) {
-        ShowWindow(change_notice_, state == DiskState::current ? SW_HIDE : SW_SHOWNA);
-    }
-    for (const HWND control : {reload_button_, external_version_button_}) {
-        if (control) {
-            ShowWindow(control, state == DiskState::changed ? SW_SHOWNA : SW_HIDE);
-        }
-    }
-    if (external_save_as_button_) {
-        ShowWindow(external_save_as_button_, state == DiskState::current ? SW_HIDE : SW_SHOWNA);
-    }
-    update_menu();
 }
 
 } // namespace easymarkdown::app

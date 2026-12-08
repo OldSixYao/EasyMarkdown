@@ -132,19 +132,41 @@ void MainWindow::update_welcome_recents() {
     }
 }
 
-void MainWindow::layout_welcome(RECT client, UINT dpi) const noexcept {
+void MainWindow::layout_welcome(RECT client, UINT dpi) noexcept {
     const int count = static_cast<int>(std::min(recent_paths_.size(), welcome_recent_buttons_.size()));
-    const int main_height = scale(36, dpi), main_width = scale(136, dpi);
-    const int row = scale(32, dpi), gap = scale(5, dpi), separation = count ? scale(14, dpi) : 0;
-    const int width = std::max(0, std::min(static_cast<int>(client.right) - scale(32, dpi), scale(310, dpi)));
-    int top = std::max(0, (static_cast<int>(client.bottom) - main_height - separation - count * (row + gap)) / 2);
-    MoveWindow(open_button_, (client.right - main_width) / 2, top, main_width, main_height, TRUE);
-    top += main_height + separation;
+    const int icon = scale(50, dpi), title = scale(38, dpi), button_height = scale(40, dpi), hint = scale(27, dpi);
+    const int title_gap = scale(9, dpi), action_gap = scale(13, dpi), width = scale(340, dpi);
+    const int recent_header = scale(24, dpi), row = scale(35, dpi), section_gap = scale(23, dpi);
+    const int intro = icon + title_gap + title + action_gap + button_height + hint;
+    const int recent = count ? recent_header + count * row : 0;
+    const int complete = intro + (recent ? section_gap + recent : 0);
+    const bool compact = count && client.bottom < complete + scale(18, dpi);
+    const LONG center = client.right / (compact ? 4 : 2);
+    const LONG top = std::max(0L, (client.bottom - (compact ? intro : complete)) / 2);
+    welcome_icon_ = {center - icon / 2, top, center - icon / 2 + icon, top + icon};
+    const int intro_width = compact ? static_cast<int>(client.right / 2) : width;
+    const int button_width = scale(150, dpi);
+    const LONG title_y = top + icon + title_gap;
+    const LONG button_y = title_y + title + action_gap;
+    MoveWindow(welcome_title_, center - intro_width / 2, title_y, intro_width, title, TRUE);
+    MoveWindow(open_button_, center - button_width / 2, button_y, button_width, button_height, TRUE);
+    MoveWindow(welcome_hint_, center - intro_width / 2, button_y + button_height, intro_width, hint, TRUE);
+    for (const HWND label : {welcome_title_, welcome_hint_}) {
+        if (label && !(GetWindowLongW(label, GWL_STYLE) & WS_VISIBLE)) ShowWindow(label, SW_SHOWNA);
+    }
+    if (welcome_recent_label_) ShowWindow(welcome_recent_label_, count ? SW_SHOWNA : SW_HIDE);
+    if (!count) return;
+    const int recent_width = compact ? static_cast<int>(client.right / 2) - scale(26, dpi) : width;
+    const LONG recent_x = compact ? client.right / 2 : center - recent_width / 2;
+    LONG y = compact ? std::max(0L, (client.bottom - recent) / 2) : top + intro + section_gap;
+    const auto text_inset = scale(12, dpi);
+    MoveWindow(welcome_recent_label_, recent_x + text_inset, y, recent_width - text_inset, recent_header, TRUE);
+    y += recent_header;
     for (int index = 0; index < count; ++index) {
         if (const auto button = welcome_recent_buttons_[static_cast<std::size_t>(index)]) {
-            MoveWindow(button, (client.right - width) / 2, top, width, row, TRUE);
+            MoveWindow(button, recent_x, y, recent_width, row, TRUE);
         }
-        top += row + gap;
+        y += row;
     }
 }
 

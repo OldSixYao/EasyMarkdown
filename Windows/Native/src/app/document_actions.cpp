@@ -124,6 +124,15 @@ void MainWindow::command(WindowCommand command) {
     case WindowCommand::read: switch_view(ViewMode::read); break;
     case WindowCommand::full: switch_view(ViewMode::full); break;
     case WindowCommand::source: switch_view(ViewMode::source); break;
+    case WindowCommand::workspace_reading:
+        if (session_ && session_->mode == ViewMode::source) switch_view(session_->reading_mode);
+        break;
+    case WindowCommand::workspace_edit_source:
+        if (split_active()) switch_view(ViewMode::edit);
+        break;
+    case WindowCommand::workspace_edit_split:
+        if (session_ && session_->mode == ViewMode::edit) switch_view(ViewMode::split);
+        break;
     case WindowCommand::toggle_outline: toggle_outline(); break;
     case WindowCommand::find: show_find(); break;
     case WindowCommand::find_next:
@@ -329,9 +338,15 @@ bool MainWindow::write_document(std::filesystem::path target, std::optional<docu
         if (reader_) {
             reader_->set_document_path(session_->path);
         }
-        session_->markdown = document::is_markdown(session_->path);
-        if (!session_->markdown && is_rendered(session_->mode)) {
-            switch_view(ViewMode::source);
+        const bool markdown = document::is_markdown(session_->path);
+        if (markdown != std::exchange(session_->markdown, markdown)) {
+            if (!markdown && is_rendered(session_->mode)) {
+                switch_view(ViewMode::source);
+            } else {
+                rebuild_outline();
+                configure_dividers();
+                sync_outline();
+            }
         }
         if (editor_) {
             configure_editor(*editor_);

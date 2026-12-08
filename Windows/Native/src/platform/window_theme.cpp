@@ -66,11 +66,12 @@ LRESULT CALLBACK message_box_hook(int code, WPARAM wparam, LPARAM lparam) noexce
     return CallNextHookEx(hook, code, wparam, lparam);
 }
 
-LRESULT CALLBACK container_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR) noexcept {
+LRESULT CALLBACK container_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id,
+    DWORD_PTR native_client) noexcept {
     if (message == WM_NCDESTROY) {
         RemovePropW(window, appearance_property);
         RemoveWindowSubclass(window, container_proc, id);
-    } else if (window_is_dark(window)) {
+    } else if (native_client && window_is_dark(window)) {
         if (message == WM_ERASEBKGND) {
             RECT bounds{};
             GetClientRect(window, &bounds);
@@ -116,11 +117,11 @@ bool window_is_dark(HWND window) noexcept {
     return false;
 }
 
-void apply_window_theme(HWND window, bool dark) noexcept {
+void apply_window_theme(HWND window, bool dark, bool native_client) noexcept {
     if (!window) return;
     const BOOL dark_caption = dark && !high_contrast_enabled();
     SetPropW(window, appearance_property, reinterpret_cast<HANDLE>(dark_caption ? dark_appearance : light_appearance));
-    theme_container(window);
+    SetWindowSubclass(window, container_proc, theme_subclass, native_client ? 1 : 0);
     apply_menu_theme(window);
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_caption, sizeof(dark_caption));
     EnumChildWindows(window, theme_child, 0);
@@ -128,7 +129,7 @@ void apply_window_theme(HWND window, bool dark) noexcept {
 }
 
 void theme_container(HWND window) noexcept {
-    if (window) SetWindowSubclass(window, container_proc, theme_subclass, 0);
+    if (window) SetWindowSubclass(window, container_proc, theme_subclass, 1);
 }
 
 void apply_control_theme(HWND control) noexcept {

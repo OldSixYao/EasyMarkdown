@@ -239,6 +239,20 @@ AssociationResult register_default_editor_candidate(const std::filesystem::path&
     return registered;
 }
 
+AssociationResult update_installed_editor_registration(EditorRegistrationAction action) {
+    std::wstring executable(32'768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length >= executable.size()) {
+        return std::unexpected(std::error_code(static_cast<int>(GetLastError()), std::system_category()));
+    }
+    executable.resize(length);
+    auto result = action == EditorRegistrationAction::refresh
+        ? file_associations_detail::retarget_registered_candidate(HKEY_CURRENT_USER, executable)
+        : file_associations_detail::restore_previous_candidate(HKEY_CURRENT_USER, executable);
+    if (result) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, nullptr, nullptr);
+    return result;
+}
+
 AssociationResult apply_unassigned_editor_defaults(std::span<const std::wstring> requested) {
     if (requested.empty()) return {};
     auto applied = file_associations_detail::apply_unassigned_defaults(HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, requested, shell_reports_unassigned);

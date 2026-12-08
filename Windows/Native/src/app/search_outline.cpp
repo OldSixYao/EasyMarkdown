@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "app/application.h"
 #include "editor/workspace_edit.h"
 #include "platform/dialogs.h"
 #include "platform/localization.h"
@@ -44,103 +45,39 @@ std::wstring input_text(HWND field) {
 
 } // namespace
 
-bool MainWindow::outline_visible() const noexcept {
-    return reader_ && outline_ && outline_enabled_ && !headings_.empty();
-}
-
-void MainWindow::rebuild_outline() {
-    headings_.clear();
-    if (reader_ && !outline_) {
-        outline_ = add_control(L"LISTBOX", platform::tr(L"文档大纲"), WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-            outline_id, WS_EX_CLIENTEDGE);
-        if (outline_ && font_) {
-            SendMessageW(outline_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
-        }
+HWND MainWindow::create_search_field(UINT_PTR id, PCWSTR label, std::size_t limit) noexcept {
+    // MSAA uses the preceding static as the name of the Edit control.
+    const auto buddy = add_control(L"STATIC", label, SS_LEFT | SS_NOPREFIX, 0);
+    const auto field = add_control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, id);
+    if (!field) {
+        if (buddy) DestroyWindow(buddy);
+        return nullptr;
     }
-    if (!outline_) {
-        return;
-    }
-    SendMessageW(outline_, LB_RESETCONTENT, 0, 0);
-    if (reader_) {
-        const auto& blocks = reader_->model().blocks;
-        unsigned first_level = 6;
-        for (const auto& block : blocks) {
-            if (block.kind == document::BlockKind::heading) {
-                first_level = std::min(first_level, block.level);
-            }
-        }
-        for (std::size_t index = 0; index < blocks.size(); ++index) {
-            const auto& block = blocks[index];
-            if (block.kind != document::BlockKind::heading) {
-                continue;
-            }
-            std::wstring title(std::min(4U, block.level - first_level), L'\u2002');
-            title.append(block.text.empty() ? std::wstring_view(platform::tr(L"（空标题）")) : std::wstring_view(block.text));
-            if (SendMessageW(outline_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str())) >= 0) {
-                headings_.push_back(index);
-            }
-        }
-    }
-    ShowWindow(outline_, outline_visible() ? SW_SHOWNA : SW_HIDE);
-}
-
-void MainWindow::toggle_outline() {
-    if (!reader_ || headings_.empty()) {
-        return;
-    }
-    outline_enabled_ = !outline_enabled_;
-    if (!outline_enabled_ && GetFocus() == outline_) {
-        SetFocus(document_view());
-    }
-    ShowWindow(outline_, outline_visible() ? SW_SHOWNA : SW_HIDE);
-    configure_dividers();
-    layout();
-    sync_outline();
-    update_menu();
-}
-
-void MainWindow::sync_outline() {
-    if (!outline_visible()) {
-        return;
-    }
-    const auto active = reader_->active_block();
-    const auto position = std::upper_bound(headings_.begin(), headings_.end(), active);
-    const auto row = position == headings_.begin() ? -1 : std::distance(headings_.begin(), position) - 1;
-    if (row != SendMessageW(outline_, LB_GETCURSEL, 0, 0)) {
-        SendMessageW(outline_, LB_SETCURSEL, static_cast<WPARAM>(row), 0);
-    }
-}
-
-void MainWindow::activate_heading() {
-    if (!outline_visible()) {
-        return;
-    }
-    const auto row = SendMessageW(outline_, LB_GETCURSEL, 0, 0);
-    if (row >= 0 && static_cast<std::size_t>(row) < headings_.size()) {
-        reader_->jump_to_block(headings_[static_cast<std::size_t>(row)]);
-    }
+    if (buddy) SetWindowPos(field, buddy, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SendMessageW(field, EM_SETLIMITTEXT, limit, 0);
+    SendMessageW(field, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(label));
+    return field;
 }
 
 bool MainWindow::create_find_controls() noexcept {
     if (!find_input_) {
-        find_input_ = add_control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, find_input_id, WS_EX_CLIENTEDGE);
+        find_input_ = create_search_field(find_input_id, platform::tr(L"在文档中查找"), max_query_units);
         attach_edit_field(find_input_);
-    }
-    if (find_input_) {
-        SendMessageW(find_input_, EM_SETLIMITTEXT, max_query_units, 0);
-        SendMessageW(find_input_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(platform::tr(L"查找")));
     }
     if (!find_previous_) {
         find_previous_ = add_control(L"BUTTON", platform::tr(L"上一个"), WS_TABSTOP | BS_PUSHBUTTON, find_previous_id);
+        platform::add_workspace_tooltip(workspace_tooltip_, find_previous_, platform::tr(L"上一个\tShift+F3"));
     }
     if (!find_next_) {
         find_next_ = add_control(L"BUTTON", platform::tr(L"下一个"), WS_TABSTOP | BS_PUSHBUTTON, find_next_id);
+        platform::add_workspace_tooltip(workspace_tooltip_, find_next_, platform::tr(L"下一个\tF3"));
     }
     if (!find_count_) {
         find_count_ = add_control(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, find_count_id);
     }
     if (!find_close_) {
-        find_close_ = add_control(L"BUTTON", platform::tr(L"关闭"), WS_TABSTOP | BS_PUSHBUTTON, find_close_id);
+        find_close_ = add_control(L"BUTTON", platform::tr(L"关闭查找"), WS_TABSTOP | BS_PUSHBUTTON, find_close_id);
+        platform::add_workspace_tooltip(workspace_tooltip_, find_close_, platform::tr(L"关闭查找（Esc）"));
     }
     if (!find_replace_) {
         find_replace_ = add_control(L"BUTTON", platform::tr(L"替换"), WS_TABSTOP | BS_PUSHBUTTON, find_replace_id);
@@ -155,12 +92,8 @@ bool MainWindow::create_find_controls() noexcept {
 
 bool MainWindow::create_replace_controls() noexcept {
     if (!replace_input_) {
-        replace_input_ = add_control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, replace_input_id, WS_EX_CLIENTEDGE);
+        replace_input_ = create_search_field(replace_input_id, platform::tr(L"替换为"), max_replacement_units);
         attach_edit_field(replace_input_);
-    }
-    if (replace_input_) {
-        SendMessageW(replace_input_, EM_SETLIMITTEXT, max_replacement_units, 0);
-        SendMessageW(replace_input_, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(platform::tr(L"替换")));
     }
     if (!replace_one_) {
         replace_one_ = add_control(L"BUTTON", platform::tr(L"替换"), WS_TABSTOP | BS_PUSHBUTTON, replace_one_id);
@@ -397,39 +330,49 @@ void MainWindow::update_find_count() const {
     }
 }
 
-int MainWindow::layout_find(RECT client, int top, UINT dpi) const noexcept {
+int MainWindow::layout_find(RECT client, int top, UINT dpi) noexcept {
     if (!find_visible_) {
         return top;
     }
-    const int gap = scale(6, dpi);
-    const int margin = scale(9, dpi);
-    const int button = scale(64, dpi);
-    const int count = scale(95, dpi);
-    const int height = scale(27, dpi);
-    int right = client.right - margin;
-    const int y = top + margin;
-    MoveWindow(find_close_, right - button, y, button, height, TRUE);
-    right -= button + gap;
-    MoveWindow(find_replace_, right - button, y, button, height, TRUE);
-    right -= button + gap;
-    MoveWindow(find_next_, right - button, y, button, height, TRUE);
-    right -= button + gap;
-    MoveWindow(find_previous_, right - button, y, button, height, TRUE);
-    right -= button + gap;
-    MoveWindow(find_count_, right - count, y, count, height, TRUE);
-    right -= count + gap;
-    MoveWindow(find_input_, margin, y, std::max(0, right - margin), height, TRUE);
+    const int gap = scale(5, dpi), margin = scale(14, dpi), outer = scale(6, dpi);
+    const int button = scale(70, dpi), count = scale(86, dpi), height = scale(36, dpi);
+    const bool contrast = platform::workspace_colors(window_).high_contrast;
+    const int arrow = contrast ? button : height;
+    const int close = contrast ? scale(82, dpi) : height;
+    const int end = client.right - margin;
+    const int left = std::max(margin, end - scale(632, dpi));
+    const int y = top + outer;
+    const int action_width = close + button + 2 * arrow + count + 5 * gap;
+    const bool separate_actions = end - left < action_width + scale(140, dpi);
+    const int action_y = separate_actions ? y + height : y;
+    int right = end;
+    const auto place = [&](HWND control, int width) {
+        MoveWindow(control, right - width, action_y, width, height, TRUE);
+        right -= width + gap;
+    };
+    place(find_close_, close);
+    place(find_replace_, button);
+    place(find_next_, arrow);
+    place(find_previous_, arrow);
+    place(find_count_, count);
+    if (separate_actions) right = end;
+    const int field_height = scale(22, dpi), field_y = (height - field_height) / 2, icon_inset = scale(31, dpi);
+    find_frame_ = {left, y + scale(2, dpi), right, y + height - scale(2, dpi)};
+    MoveWindow(find_input_, left + icon_inset, y + field_y, std::max(0, right - left - icon_inset - scale(8, dpi)), field_height, TRUE);
     if (replace_visible_ && editor_ && !editor_->read_only()) {
-        const int row = y + height + gap;
-        const int all_width = scale(102, dpi);
-        const int all_left = client.right - margin - all_width;
+        const int row = action_y + height + outer;
+        const int all_width = scale(94, dpi);
+        const int all_left = end - all_width;
         const int one_left = all_left - gap - button;
         MoveWindow(replace_all_, all_left, row, all_width, height, TRUE);
         MoveWindow(replace_one_, one_left, row, button, height, TRUE);
-        MoveWindow(replace_input_, margin, row, std::max(0, one_left - gap - margin), height, TRUE);
-        return row + height + margin;
+        replace_frame_ = {left, row + scale(2, dpi), one_left - gap, row + height - scale(2, dpi)};
+        const int text_inset = scale(10, dpi);
+        MoveWindow(replace_input_, left + text_inset, row + field_y,
+            std::max(0, one_left - gap - left - 2 * text_inset), field_height, TRUE);
+        return row + height + outer;
     }
-    return y + height + margin;
+    return action_y + height + outer;
 }
 
 namespace {
@@ -461,7 +404,9 @@ bool MainWindow::move_workspace_focus(HWND current, bool backwards, bool include
     }
     if (!include_editor && editor_ && current == editor_->handle() && !editor_->read_only()) return false;
     const auto toolbar = workspace_toolbar_.focus_controls();
-    const std::array extra{external_version_button_, reload_button_, external_save_as_button_, editing_toolbar_,
+    const auto tabs = application_.tabs().tab_control(window_);
+    const auto new_tab = tabs ? GetDlgItem(GetParent(tabs), new_document_tab_button_id) : nullptr;
+    const std::array extra{tabs, new_tab, external_version_button_, reload_button_, external_save_as_button_, editing_toolbar_,
         find_input_, find_previous_, find_next_, find_replace_,
         find_close_, replace_input_, replace_one_, replace_all_, outline_, editor_ ? editor_->handle() : nullptr,
         split_preview_view()};

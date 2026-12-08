@@ -21,6 +21,7 @@ struct DocumentSession {
     document::FileVersion version;
     ViewMode mode{ViewMode::source};
     ViewMode view_before_edit{ViewMode::source};
+    ViewMode reading_mode{ViewMode::full};
     DiskState disk_state{DiskState::current};
     std::optional<document::FileVersion> external_version{};
     std::optional<document::FileVersion> declined_external_version{};

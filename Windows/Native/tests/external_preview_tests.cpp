@@ -165,6 +165,9 @@ void CALLBACK inspect_dialog(HWND, UINT, UINT_PTR timer, DWORD) noexcept {
             "preview contains the expected control with keyboard focus");
         if (scenario.view_id == app::external_preview_source_id) {
             check_read_only(content, scenario);
+            char family[128]{};
+            SendMessageW(content, SCI_STYLEGETFONT, STYLE_DEFAULT, reinterpret_cast<LPARAM>(family));
+            check(std::string_view(family) == "Verdana", "the external source preview uses the shared document font");
         }
         check((GetDlgItem(dialog, app::external_preview_limit_notice_id) != nullptr) == scenario.limited,
             "the preview reports a limit only when showing a bounded Markdown snapshot");
@@ -200,8 +203,9 @@ void run_preview(const Owner& owner, std::wstring_view path, std::string_view te
     check(GetFocus() == owner.trigger(), "the focused owner is prepared before opening the preview");
     const auto timer = SetTimer(nullptr, 0, 40, inspect_dialog);
     check(timer != 0, "set the local isolated dialog inspection timer");
+    const platform::Preferences preferences{.font_family = L"Verdana"};
     const auto result = app::show_external_preview(owner.handle(), fixture,
-        document::DocumentSnapshot{std::string(text), {}, {}}, {}, true);
+        document::DocumentSnapshot{std::string(text), {}, {}}, preferences, true);
     KillTimer(nullptr, timer);
     active_scenario = nullptr;
     if (scenario.failure) {

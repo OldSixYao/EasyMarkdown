@@ -26,6 +26,7 @@ enum class SettingsControl : int {
     update_version,
     update_last_check,
     check_updates,
+    font_family,
 };
 
 struct SettingsOptions {
@@ -36,6 +37,7 @@ struct SettingsOptions {
     bool line_numbers{};
     bool document_tabs{};
     bool remote_images{};
+    bool font_family{};
 };
 
 struct SettingsSoftwareUpdate {

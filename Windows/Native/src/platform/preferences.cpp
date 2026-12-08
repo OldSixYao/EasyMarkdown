@@ -1,4 +1,6 @@
 #include "platform/preferences.h"
+#include "platform/document_fonts.h"
+#include "platform/draft_store_io.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -12,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace easymarkdown::platform {
 namespace {
@@ -19,6 +22,7 @@ namespace {
 constexpr std::array<std::string_view, 3> appearance_names{"system", "light", "dark"};
 constexpr std::array<std::string_view, 4> language_names{"system", "zh-Hans", "zh-Hant", "en"};
 constexpr std::string_view file_header = "version=1";
+constexpr std::string_view font_family_key = "font-family";
 constexpr std::size_t maximum_file_bytes = 4096;
 constexpr std::size_t maximum_path_units = 32767;
 
@@ -70,7 +74,31 @@ bool valid_editor_size(int size) noexcept {
     return size >= minimum_editor_font_size && size <= maximum_editor_font_size;
 }
 
-void read_field(Preferences& result, std::string_view name, std::string_view value) {
+void read_font_family(std::optional<std::wstring>& target, std::string_view value) {
+    if (value.size() > maximum_document_font_family * 3) return;
+    auto family = workspace_storage::decode_utf8(value);
+    if (family && valid_document_font_family(*family)) target = std::move(*family);
+}
+
+struct SavedFontFamily {
+    std::optional<std::wstring> shared;
+    std::optional<std::wstring> reader;
+    std::optional<std::wstring> editor;
+
+    void read(std::string_view key, std::string_view value) {
+        if (key == font_family_key) read_font_family(shared, value);
+        else if (key == "reader-font-family") read_font_family(reader, value);
+        else if (key == "editor-font-family") read_font_family(editor, value);
+    }
+
+    std::wstring take() && {
+        if (shared) return std::move(*shared);
+        if (reader && !reader->empty()) return std::move(*reader);
+        return std::move(editor).value_or(std::wstring{});
+    }
+};
+
+void read_field(Preferences& result, SavedFontFamily& font, std::string_view name, std::string_view value) {
     if (name == "appearance") {
         result.appearance = parsed_option(value, appearance_names, result.appearance);
     } else if (name == "language") {
@@ -98,6 +126,8 @@ void read_field(Preferences& result, std::string_view name, std::string_view val
         result.remote_images = parsed_bool(value, result.remote_images);
     } else if (name == "automatic-updates") {
         result.automatic_updates = parsed_bool(value, result.automatic_updates);
+    } else {
+        font.read(name, value);
     }
 }
 
@@ -116,13 +146,15 @@ Preferences deserialize(std::string_view text) {
         return {};
     }
     Preferences result;
+    SavedFontFamily font;
     while (!text.empty()) {
         const auto line = next_line(text);
         const auto split = line.find('=');
         if (split != std::string_view::npos) {
-            read_field(result, line.substr(0, split), line.substr(split + 1));
+            read_field(result, font, line.substr(0, split), line.substr(split + 1));
         }
     }
+    result.font_family = std::move(font).take();
     return result;
 }
 
@@ -131,7 +163,12 @@ std::expected<std::string, std::error_code> serialize(const Preferences& setting
     const auto language = static_cast<std::size_t>(settings.language);
     const auto width = static_cast<int>(settings.reader_width);
     if (appearance >= appearance_names.size() || language >= language_names.size() || !valid_width(width) ||
-        !valid_reader_size(settings.reader_font_size) || !valid_editor_size(settings.editor_font_size)) {
+        !valid_reader_size(settings.reader_font_size) || !valid_editor_size(settings.editor_font_size) ||
+        !valid_document_font_family(settings.font_family)) {
+        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    }
+    const auto family = workspace_storage::encode_utf8(settings.font_family);
+    if (!family) {
         return std::unexpected(std::make_error_code(std::errc::invalid_argument));
     }
     std::string text(file_header);
@@ -143,6 +180,7 @@ std::expected<std::string, std::error_code> serialize(const Preferences& setting
     append("reader-width", std::to_string(width));
     append("reader-font-size", std::to_string(settings.reader_font_size));
     append("editor-font-size", std::to_string(settings.editor_font_size));
+    append(font_family_key, *family);
     append("show-line-numbers", settings.show_line_numbers ? "1" : "0");
     append("document-tabs", settings.document_tabs_enabled ? "1" : "0");
     append("remote-images", settings.remote_images ? "1" : "0");

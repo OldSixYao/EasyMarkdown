@@ -37,6 +37,13 @@ int eol_mode(std::optional<document::LineEnding> ending) noexcept {
     return SC_EOL_CRLF;
 }
 
+const auto default_font_utf8 = [] {
+    std::array<char, 3 * platform::maximum_document_font_family + 1> family{};
+    WideCharToMultiByte(CP_UTF8, 0, platform::default_document_font_family, -1, family.data(),
+        static_cast<int>(family.size()), nullptr, nullptr);
+    return family;
+}();
+
 bool system_high_contrast() noexcept {
     HIGHCONTRASTW contrast{sizeof(contrast)};
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
@@ -168,7 +175,8 @@ void ScintillaEditor::apply_system_colors() noexcept {
     const bool dark = dark_ && !high_contrast;
     const DWORD foreground = dark ? RGB(228, 232, 238) : GetSysColor(COLOR_WINDOWTEXT);
     const DWORD background = dark ? RGB(26, 29, 35) : GetSysColor(COLOR_WINDOW);
-    send(SCI_STYLESETFONT, STYLE_DEFAULT, reinterpret_cast<LPARAM>("Consolas"));
+    const auto family = font_family_.front() ? font_family_.data() : default_font_utf8.data();
+    send(SCI_STYLESETFONT, STYLE_DEFAULT, reinterpret_cast<LPARAM>(family));
     send(SCI_STYLESETSIZEFRACTIONAL, STYLE_DEFAULT, static_cast<LPARAM>(std::lround(font_size_ * SC_FONT_SIZE_MULTIPLIER)));
     send(SCI_STYLESETFORE, STYLE_DEFAULT, foreground);
     send(SCI_STYLESETBACK, STYLE_DEFAULT, background);
@@ -209,11 +217,21 @@ void ScintillaEditor::update_margin() noexcept {
     send(SCI_SETMARGINWIDTHN, number_margin, width);
 }
 
-void ScintillaEditor::set_appearance(float font_size, bool show_line_numbers, bool dark) noexcept {
+void ScintillaEditor::set_appearance(float font_size, bool show_line_numbers, bool dark, const std::wstring& font_family) noexcept {
+    decltype(font_family_) family{};
+    if (platform::document_font_available(font_family) &&
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, font_family.c_str(), -1, family.data(),
+            static_cast<int>(family.size()), nullptr, nullptr) == 0) {
+        family = {};
+    }
+    const bool font_changed = font_family_ != family;
+    const auto top = font_changed ? first_visible_offset() : 0;
+    font_family_ = family;
     font_size_ = std::clamp(font_size, 8.0F, 28.0F);
     dark_ = dark;
     apply_system_colors();
     set_line_numbers(show_line_numbers);
+    if (font_changed) scroll_to_offset(top);
 }
 
 void ScintillaEditor::set_line_numbers(bool shown) noexcept {
@@ -396,7 +414,8 @@ EditorEvent ScintillaEditor::on_notification(const NMHDR& notice) noexcept {
             refresh_highlighting();
             refresh_wrapping();
         }
-        return update.updated & SC_UPDATE_V_SCROLL ? EditorEvent::scrolled : EditorEvent::none;
+        if (update.updated & SC_UPDATE_V_SCROLL) return EditorEvent::scrolled;
+        return update.updated & SC_UPDATE_SELECTION ? EditorEvent::selection_changed : EditorEvent::none;
     }
     if (notice.code != SCN_MODIFIED) {
         return EditorEvent::none;

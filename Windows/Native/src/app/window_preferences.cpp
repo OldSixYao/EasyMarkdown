@@ -40,7 +40,8 @@ std::filesystem::path executable_path() {
 void MainWindow::configure_editor(editor::ScintillaEditor& view) {
     const auto& preferences = application_.preferences();
     platform::apply_control_theme(view.handle());
-    view.set_appearance(static_cast<float>(preferences.editor_font_size), preferences.show_line_numbers, dark_);
+    view.set_appearance(static_cast<float>(preferences.editor_font_size), preferences.show_line_numbers, dark_,
+        preferences.font_family);
     if (session_) {
         view.set_source_language(document::language_for_path(session_->path));
     }
@@ -50,13 +51,15 @@ void MainWindow::configure_reader(reader::MarkdownReader& view) {
     const auto& preferences = application_.preferences();
     platform::apply_control_theme(view.handle());
     view.set_formatting(static_cast<float>(preferences.reader_font_size),
-        static_cast<float>(platform::reader_width_dips(preferences.reader_width)), dark_);
+        static_cast<float>(platform::reader_width_dips(preferences.reader_width)), dark_, preferences.font_family);
     view.set_remote_images_allowed(preferences.remote_images);
 }
 
 void MainWindow::apply_preferences(const platform::Preferences& preferences) {
-    platform::apply_window_theme(window_, platform::resolve_appearance(preferences.appearance) == platform::Appearance::dark);
+    platform::apply_window_theme(window_, platform::resolve_appearance(preferences.appearance) == platform::Appearance::dark, false);
     dark_ = platform::window_is_dark(window_);
+    workspace_toolbar_.refresh_theme();
+    platform::set_tooltip_theme(workspace_tooltip_, dark_);
     application_.tabs().refresh_theme(window_);
     set_editing_toolbar_appearance(editing_toolbar_);
     if (editor_) {
@@ -75,7 +78,7 @@ void MainWindow::apply_preferences(const platform::Preferences& preferences) {
 
 void MainWindow::show_settings() {
     constexpr SettingsOptions options{.appearance = true, .language = true, .reader_size = true, .editor_size = true,
-        .line_numbers = true, .document_tabs = true, .remote_images = true};
+        .line_numbers = true, .document_tabs = true, .remote_images = true, .font_family = true};
     auto draft = application_.preferences();
     while (window_) {
         std::unique_ptr<ReadyUpdate> pending;

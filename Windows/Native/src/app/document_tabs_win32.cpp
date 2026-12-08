@@ -1,6 +1,7 @@
 #include "app/document_tabs.h"
 #include "platform/localization.h"
 #include "platform/window_theme.h"
+#include "platform/workspace_appearance.h"
 
 #include <commctrl.h>
 #include <windowsx.h>
@@ -14,8 +15,8 @@
 namespace easymarkdown::app {
 namespace {
 
-using platform::dark_colors;
 using platform::fill_theme_rect;
+using platform::workspace_colors;
 
 DocumentTabId tab_id(HWND window) noexcept {
     return reinterpret_cast<DocumentTabId>(window);
@@ -29,9 +30,9 @@ int scaled(int pixels, UINT dpi) noexcept {
     return MulDiv(pixels, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
 }
 
-std::optional<LRESULT> paint_dark_control(HWND window, UINT message, WPARAM wparam, LPARAM lparam, const auto& draw) noexcept {
+std::optional<LRESULT> paint_tab_control(HWND window, UINT message, WPARAM wparam, LPARAM lparam, const auto& draw) noexcept {
     if ((message != WM_ERASEBKGND && message != WM_PRINT && message != WM_PRINTCLIENT && message != WM_PAINT) ||
-        !platform::window_is_dark(window)) {
+        platform::high_contrast_enabled()) {
         return std::nullopt;
     }
     if (message == WM_ERASEBKGND) return 1;
@@ -54,36 +55,37 @@ void draw_tab_arrows(HWND window, HDC dc) noexcept {
     int first{}, last{};
     SendMessageW(window, UDM_GETRANGE32, reinterpret_cast<WPARAM>(&first), reinterpret_cast<LPARAM>(&last));
     const auto position = static_cast<int>(SendMessageW(window, UDM_GETPOS32, 0, 0));
-    fill_theme_rect(dc, area, dark_colors.button);
+    const auto colors = workspace_colors(window);
+    fill_theme_rect(dc, area, colors.sidebar);
     POINT cursor{};
     if (GetCursorPos(&cursor) && ScreenToClient(window, &cursor) && PtInRect(&area, cursor)) {
         const bool left = cursor.x < middle;
         if (left ? position > first : position < last) {
             const RECT box{left ? 0 : middle, 0, left ? middle : area.right, area.bottom};
-            fill_theme_rect(dc, box, GetCapture() == window ? dark_colors.pressed : dark_colors.hover);
+            fill_theme_rect(dc, box, GetCapture() == window ? colors.pressed : colors.hover);
         }
     }
-    fill_theme_rect(dc, {middle, 0, middle + 1, area.bottom}, dark_colors.border);
+    fill_theme_rect(dc, {middle, 0, middle + 1, area.bottom}, colors.border);
     const LONG length = std::max(2L, std::min(area.bottom, middle) / 5);
     const LONG y = area.bottom / 2;
     const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
-    const auto previous_color = SetDCPenColor(dc, position > first ? dark_colors.text : dark_colors.muted);
+    const auto previous_color = SetDCPenColor(dc, position > first ? colors.text : colors.disabled);
     const LONG left = middle / 2;
     const LONG right = (middle + area.right) / 2;
     const POINT backward[]{{left + length / 2, y - length}, {left - length / 2, y}, {left + length / 2, y + length}};
     const POINT forward[]{{right - length / 2, y - length}, {right + length / 2, y}, {right - length / 2, y + length}};
     Polyline(dc, backward, static_cast<int>(std::size(backward)));
-    SetDCPenColor(dc, position < last ? dark_colors.text : dark_colors.muted);
+    SetDCPenColor(dc, position < last ? colors.text : colors.disabled);
     Polyline(dc, forward, static_cast<int>(std::size(forward)));
     SetDCPenColor(dc, previous_color);
     SelectObject(dc, pen);
 }
 
 LRESULT CALLBACK tab_arrows_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR) noexcept {
-    if (auto result = paint_dark_control(window, message, wparam, lparam, [=](HDC dc) { draw_tab_arrows(window, dc); })) {
+    if (auto result = paint_tab_control(window, message, wparam, lparam, [=](HDC dc) { draw_tab_arrows(window, dc); })) {
         return *result;
     }
-    if ((message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) && platform::window_is_dark(window)) {
+    if ((message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) && !platform::high_contrast_enabled()) {
         if (message == WM_MOUSEMOVE) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window, 0};
             TrackMouseEvent(&tracking);
@@ -175,6 +177,7 @@ public:
         if (band_ && IsWindow(band_)) {
             DestroyWindow(band_);
         }
+        if (font_) DeleteObject(font_);
     }
     TabBar(const TabBar&) = delete;
     TabBar& operator=(const TabBar&) = delete;
@@ -193,7 +196,7 @@ private:
         UINT_PTR, DWORD_PTR context) noexcept;
     [[nodiscard]] LRESULT notify(NMHDR& notification);
     [[nodiscard]] std::optional<LRESULT> input(UINT message, WPARAM wparam, LPARAM lparam);
-    void draw_tabs(HDC dc) const noexcept;
+    void update_font(UINT dpi) noexcept;
     [[nodiscard]] int hit(POINT point) const noexcept;
     [[nodiscard]] DocumentTabId item(int index) const noexcept;
     void begin_press(POINT point) noexcept;
@@ -210,7 +213,9 @@ private:
 
     Impl& owner_;
     HWND host_;
-    HWND band_{}, tabs_{}, new_tab_{};
+    HWND band_{}, tabs_{}, new_tab_{}, new_tab_tooltip_{};
+    HFONT font_{};
+    UINT font_dpi_{};
     std::wstring tooltip_;
     std::optional<Press> press_;
     int highlighted_{-1};
@@ -223,7 +228,6 @@ bool DocumentTabCoordinator::Impl::TabBar::create(HINSTANCE instance) noexcept {
     if (!band_ || !SetWindowSubclass(band_, band_proc, 1, reinterpret_cast<DWORD_PTR>(this))) {
         return false;
     }
-    platform::theme_container(band_);
     tabs_ = CreateWindowExW(0, WC_TABCONTROLW, platform::tr(L"文档标签"), WS_CHILD | WS_VISIBLE | WS_TABSTOP |
         WS_CLIPSIBLINGS | WS_CLIPCHILDREN | TCS_TOOLTIPS | TCS_HOTTRACK | TCS_FIXEDWIDTH,
         0, 0, 0, 0, band_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(document_tab_control_id)), instance, nullptr);
@@ -236,14 +240,16 @@ bool DocumentTabCoordinator::Impl::TabBar::create(HINSTANCE instance) noexcept {
         return false;
     }
     SendMessageW(tabs_, CCM_SETUNICODEFORMAT, TRUE, 0);
-    SendMessageW(tabs_, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
-    SendMessageW(new_tab_, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+    update_font(GetDpiForWindow(host_));
+    platform::add_workspace_tooltip(new_tab_tooltip_, new_tab_, platform::tr(L"新建标签"));
     refresh_theme();
     return true;
 }
 
 void DocumentTabCoordinator::Impl::TabBar::refresh_theme() const noexcept {
-    platform::set_tooltip_theme(TabCtrl_GetToolTips(tabs_), platform::window_is_dark(host_));
+    const bool dark = platform::window_is_dark(host_);
+    platform::set_tooltip_theme(TabCtrl_GetToolTips(tabs_), dark);
+    platform::set_tooltip_theme(new_tab_tooltip_, dark);
     RedrawWindow(band_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -281,26 +287,52 @@ int DocumentTabCoordinator::Impl::TabBar::layout(RECT client, int top, UINT dpi)
     if (!band_) {
         return top;
     }
-    const int height = scaled(33, dpi);
-    const int inset = scaled(4, dpi);
-    const int button = std::max(0, std::min<int>(scaled(84, dpi), client.right - inset * 2));
+    update_font(dpi);
+    const int height = scaled(37, dpi);
+    const int inset = scaled(5, dpi);
+    const int button = std::max(0, std::min<int>(scaled(platform::high_contrast_enabled() ? 98 : 40, dpi), client.right - inset * 2));
     const int width = std::max<int>(0, client.right - button - inset * 3);
     const auto count = std::max<LRESULT>(1, SendMessageW(tabs_, TCM_GETITEMCOUNT, 0, 0));
     const auto tab_width = std::clamp<int>(static_cast<int>(width / count), scaled(105, dpi), scaled(218, dpi));
-    SendMessageW(tabs_, TCM_SETITEMSIZE, 0, MAKELPARAM(tab_width, height - inset));
+    SendMessageW(tabs_, TCM_SETITEMSIZE, 0, MAKELPARAM(tab_width, height - inset - 1));
     MoveWindow(band_, 0, top, client.right, height, TRUE);
-    MoveWindow(tabs_, inset, inset, width, height, TRUE);
-    MoveWindow(new_tab_, inset * 2 + width, inset, button, height - inset * 2, TRUE);
+    MoveWindow(tabs_, inset, 0, width, height - 1, TRUE);
+    MoveWindow(new_tab_, inset * 2 + width, 0, button, height - 1, TRUE);
     refresh_tab_arrows(tabs_);
     return top + height;
+}
+
+void DocumentTabCoordinator::Impl::TabBar::update_font(UINT dpi) noexcept {
+    if (dpi == font_dpi_) return;
+    NONCLIENTMETRICSW metrics{sizeof(metrics)};
+    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) return;
+    const auto font = CreateFontIndirectW(&metrics.lfMessageFont);
+    if (!font) return;
+    for (const HWND control : {tabs_, new_tab_}) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+    if (font_) DeleteObject(font_);
+    font_ = font;
+    font_dpi_ = dpi;
 }
 
 LRESULT CALLBACK DocumentTabCoordinator::Impl::TabBar::band_proc(HWND band, UINT message, WPARAM wparam,
     LPARAM lparam, UINT_PTR, DWORD_PTR context) noexcept {
     auto& bar = *reinterpret_cast<TabBar*>(context);
     try {
+        if (const auto result = paint_tab_control(band, message, wparam, lparam, [band](HDC dc) {
+                RECT area{};
+                GetClientRect(band, &area);
+                const auto colors = workspace_colors(band);
+                fill_theme_rect(dc, area, colors.sidebar);
+                fill_theme_rect(dc, {area.left, area.bottom - 1, area.right, area.bottom}, colors.border);
+            })) return *result;
         if (message == WM_NOTIFY && lparam) {
             auto& notification = *reinterpret_cast<NMHDR*>(lparam);
+            if (notification.hwndFrom == bar.new_tab_) {
+                auto colors = workspace_colors(band);
+                colors.toolbar = colors.sidebar;
+                if (const auto result = platform::draw_workspace_button(notification,
+                        {platform::WorkspaceButton::quiet, platform::WorkspaceIcon::add}, colors)) return *result;
+            }
             if (notification.hwndFrom == bar.tabs_ || notification.hwndFrom == TabCtrl_GetToolTips(bar.tabs_)) {
                 return bar.notify(notification);
             }
@@ -323,7 +355,9 @@ LRESULT CALLBACK DocumentTabCoordinator::Impl::TabBar::tab_proc(HWND tabs, UINT 
     LPARAM lparam, UINT_PTR, DWORD_PTR context) noexcept {
     auto& bar = *reinterpret_cast<TabBar*>(context);
     try {
-        if (auto result = paint_dark_control(tabs, message, wparam, lparam, [&](HDC dc) { bar.draw_tabs(dc); })) {
+        if (auto result = paint_tab_control(tabs, message, wparam, lparam, [&](HDC dc) {
+                platform::draw_workspace_tabs(tabs, dc, bar.hot_tab_, bar.highlighted_);
+            })) {
             return *result;
         }
         if (auto handled = bar.input(message, wparam, lparam)) {
@@ -354,48 +388,6 @@ LRESULT DocumentTabCoordinator::Impl::TabBar::notify(NMHDR& notification) {
     return 0;
 }
 
-void DocumentTabCoordinator::Impl::TabBar::draw_tabs(HDC dc) const noexcept {
-    RECT client{};
-    GetClientRect(tabs_, &client);
-    fill_theme_rect(dc, client, dark_colors.surface);
-    const int saved = SaveDC(dc);
-    if (!saved) return;
-    if (const auto arrows = FindWindowExW(tabs_, nullptr, UPDOWN_CLASSW, nullptr); arrows && IsWindowVisible(arrows)) {
-        RECT area{};
-        if (GetWindowRect(arrows, &area)) {
-            MapWindowPoints(nullptr, tabs_, reinterpret_cast<POINT*>(&area), 2);
-            IntersectClipRect(dc, client.left, client.top, area.left, client.bottom);
-        }
-    }
-    if (const auto font = SendMessageW(tabs_, WM_GETFONT, 0, 0)) SelectObject(dc, reinterpret_cast<HFONT>(font));
-    SetBkMode(dc, TRANSPARENT);
-    const auto count = TabCtrl_GetItemCount(tabs_);
-    const auto selected = TabCtrl_GetCurSel(tabs_);
-    const bool focused = GetFocus() == tabs_ && !(SendMessageW(tabs_, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
-    const auto dpi = GetDpiForWindow(tabs_);
-    for (int index = 0; index < count; ++index) {
-        RECT area{};
-        if (!TabCtrl_GetItemRect(tabs_, index, &area) || !RectVisible(dc, &area)) continue;
-        const bool active = index == selected;
-        const auto background = index == highlighted_ ? dark_colors.pressed : index == hot_tab_ ? dark_colors.hover
-            : active ? dark_colors.button : dark_colors.field;
-        fill_theme_rect(dc, area, dark_colors.border);
-        InflateRect(&area, -1, -1);
-        fill_theme_rect(dc, area, background);
-        if (active) fill_theme_rect(dc, {area.left, area.top, area.right, area.top + scaled(2, dpi)}, dark_colors.accent);
-        if (active && focused) DrawFocusRect(dc, &area);
-
-        wchar_t text[512]{};
-        TCITEMW item{.mask = TCIF_TEXT, .pszText = text, .cchTextMax = static_cast<int>(std::size(text))};
-        if (TabCtrl_GetItem(tabs_, index, &item)) {
-            InflateRect(&area, -scaled(7, dpi), 0);
-            SetTextColor(dc, active || index == hot_tab_ ? dark_colors.text : dark_colors.muted);
-            DrawTextW(dc, text, -1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        }
-    }
-    RestoreDC(dc, saved);
-}
-
 std::optional<LRESULT> DocumentTabCoordinator::Impl::TabBar::input(UINT message, WPARAM wparam, LPARAM lparam) {
     const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
     switch (message) {
@@ -411,7 +403,7 @@ std::optional<LRESULT> DocumentTabCoordinator::Impl::TabBar::input(UINT message,
             track_press(point);
             return 0;
         }
-        if (message == WM_MOUSELEAVE || platform::window_is_dark(host_)) {
+        if (message == WM_MOUSELEAVE || !platform::high_contrast_enabled()) {
             const int index = message == WM_MOUSEMOVE ? hit(point) : -1;
             if (std::exchange(hot_tab_, index) != index) InvalidateRect(tabs_, nullptr, FALSE);
             if (index >= 0) {

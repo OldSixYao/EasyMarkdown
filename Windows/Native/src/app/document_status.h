@@ -48,7 +48,6 @@ private:
     HWND selection_label_{};
     HWND tooltip_{};
     HWND editor_{};
-    HBRUSH dark_background_{};
     platform::AppLanguage language_{platform::AppLanguage::simplified_chinese};
     std::optional<document::DocumentStatisticsIndex> index_;
     std::optional<document::DocumentStatistics> rendered_;
@@ -57,7 +56,6 @@ private:
     bool editor_active_{};
     bool refresh_queued_{};
     bool rebuild_needed_{};
-    bool dark_{};
 };
 
 } // namespace easymarkdown::app

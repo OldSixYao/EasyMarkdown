@@ -100,6 +100,40 @@ std::filesystem::path another_executable() {
     return std::filesystem::path(directory) / L"cmd.exe";
 }
 
+class TemporaryExecutable {
+public:
+    explicit TemporaryExecutable(const std::filesystem::path& source) : path_(std::filesystem::temp_directory_path() /
+        (L"EasyMarkdown.AssociationTests." + std::to_wstring(GetCurrentProcessId()) + L"."
+            + std::to_wstring(GetTickCount64()) + L".exe")) {
+        check(std::filesystem::copy_file(source, path_), "create an isolated executable copy");
+    }
+
+    ~TemporaryExecutable() {
+        std::error_code ignored;
+        std::filesystem::remove(path_, ignored);
+    }
+
+    TemporaryExecutable(const TemporaryExecutable&) = delete;
+    TemporaryExecutable& operator=(const TemporaryExecutable&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+void check_registered_location(HKEY root, const std::filesystem::path& executable) {
+    const auto program_key = L"Software\\Classes\\" + std::wstring(platform::editor_file_prog_id);
+    const auto quoted = L"\"" + executable.native() + L"\"";
+    check(read_string(root, (program_key + L"\\shell\\open\\command").c_str(), nullptr) == quoted + L" \"%1\"",
+        "open the file with the registered executable");
+    check(read_string(root, (program_key + L"\\DefaultIcon").c_str(), nullptr) == quoted + L",0" &&
+        read_string(root, registry::capabilities_key, L"ApplicationIcon") == quoted + L",0",
+        "both icons refer to the registered executable");
+    check(read_string(root, program_key.c_str(), L"EasyMarkdownExecutable") == executable.native(),
+        "record the registered executable");
+}
+
 void extension_groups() {
     using namespace std::literals;
     check(platform::normalize_editor_extension(L"\u3000.YmL\r\n") == L"yml", "normalize mixed-case extension");
@@ -321,10 +355,145 @@ void shell_resolves_direct_default() {
     const auto previous = platform::query_default_file_handler(requested.front());
     check(previous && previous->prog_id == platform::editor_file_prog_id && std::filesystem::equivalent(previous->executable, old_exe),
         "the shell resolves the previously registered executable");
-    check(registry::register_candidate(user.root(), exe).has_value(), "switch the launch path while keeping the same ProgID");
+    check(registry::retarget_registered_candidate(user.root(), exe).has_value(),
+        "switch the installed launch path while keeping the same ProgID");
     const auto handler = platform::query_default_file_handler(requested.front());
     check(handler && handler->prog_id == platform::editor_file_prog_id && std::filesystem::equivalent(handler->executable, exe),
         "the existing extension opens the current executable after registration is refreshed");
+    check(registry::restore_previous_candidate(user.root(), exe).has_value(), "restore the previous launch path during uninstall");
+    const auto restored = platform::query_default_file_handler(requested.front());
+    check(restored && restored->prog_id == platform::editor_file_prog_id && std::filesystem::equivalent(restored->executable, old_exe),
+        "the same shell association opens the previous executable after uninstall");
+}
+
+void retargeting_keeps_custom_claims_and_defaults() {
+    const TestHive hive;
+    const auto root = hive.root();
+    const auto previous = another_executable();
+    const auto executable = test_executable();
+    constexpr wchar_t file_claims[] = L"Software\\EasyMarkdown\\Capabilities\\FileAssociations";
+    constexpr wchar_t markdown_class[] = L"Software\\Classes\\.md";
+    constexpr wchar_t text_choice[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.txt\\UserChoice";
+    constexpr wchar_t text_open_with[] = L"Software\\Classes\\.txt\\OpenWithProgids";
+    const std::vector<std::wstring> registered{L"oldcustom"};
+    const std::vector<std::wstring> saved{L"newcustom"};
+    check(std::filesystem::exists(previous), "the previous installed path is still available");
+    check(registry::save_extensions(root, registered).has_value(), "save the registered custom type");
+    check(registry::register_candidate(root, previous).has_value(), "register the previous executable");
+    check(registry::save_extensions(root, saved).has_value(), "save a different list for the next explicit registration");
+    set_string(root, markdown_class, nullptr, std::wstring(platform::editor_file_prog_id));
+    set_string(root, text_choice, L"ProgId", L"Other.TextEditor");
+    set_string(root, text_choice, L"Hash", L"Unchanged test selection");
+    set_string(root, text_open_with, L"Other.TextEditor", L"");
+
+    check(registry::retarget_registered_candidate(root, executable).has_value(), "retarget existing registration");
+    check_registered_location(root, executable);
+    const auto check_choices = [&] {
+        check(read_string(root, registry::registered_applications_key, registry::registered_application_name) == registry::capabilities_key,
+            "preserve the application registration");
+        check(read_string(root, file_claims, L".oldcustom") == platform::editor_file_prog_id &&
+            RegGetValueW(root, file_claims, L".newcustom", RRF_RT_ANY, nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND &&
+            registry::load_extensions(root).value() == saved, "preserve existing claims and pending custom types independently");
+        check(read_string(root, markdown_class, nullptr) == platform::editor_file_prog_id &&
+            read_string(root, text_choice, L"ProgId") == L"Other.TextEditor" &&
+            read_string(root, text_choice, L"Hash") == L"Unchanged test selection" &&
+            read_string(root, text_open_with, L"Other.TextEditor").empty(), "keep default selections and other Open With entries");
+    };
+    check_choices();
+    check(registry::retarget_registered_candidate(root, executable).has_value(), "reinstall into the same path");
+    check(registry::restore_previous_candidate(root, executable).has_value(), "restore the older runnable executable after reinstall");
+    check_registered_location(root, previous);
+    check_choices();
+}
+
+void retargeting_skips_absent_and_foreign_registrations() {
+    const TestHive hive;
+    const auto root = hive.root();
+    const auto executable = test_executable();
+    check(registry::retarget_registered_candidate(root, executable).has_value(), "skip when no registration exists");
+    DWORD subkeys{}, values{};
+    registry_ok(RegQueryInfoKeyW(root, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr,
+        &values, nullptr, nullptr, nullptr, nullptr), "inspect the empty test registry");
+    check(subkeys == 0 && values == 0, "retargeting does not create a registration");
+
+    const auto previous = another_executable();
+    const auto quoted = L"\"" + previous.native() + L"\"";
+    const auto program_key = L"Software\\Classes\\" + std::wstring(platform::editor_file_prog_id);
+    const auto command = program_key + L"\\shell\\open\\command";
+    set_string(root, registry::registered_applications_key, registry::registered_application_name, registry::capabilities_key);
+    set_string(root, registry::capabilities_key, L"ApplicationIcon", quoted + L",0");
+    set_string(root, L"Software\\EasyMarkdown\\Capabilities\\FileAssociations", L".txt", std::wstring(platform::editor_file_prog_id));
+    set_string(root, program_key.c_str(), nullptr, L"Foreign program class");
+    set_string(root, program_key.c_str(), L"EasyMarkdownExecutable", previous.native());
+    set_string(root, (program_key + L"\\DefaultIcon").c_str(), nullptr, quoted + L",0");
+    set_string(root, command.c_str(), nullptr, quoted + L" \"%1\"");
+    check(registry::retarget_registered_candidate(root, executable).has_value(), "skip an unmarked program class");
+    check_registered_location(root, previous);
+    check(RegGetValueW(root, program_key.c_str(), L"EasyMarkdownOwner", RRF_RT_ANY,
+            nullptr, nullptr, nullptr) == ERROR_FILE_NOT_FOUND, "leave the unmarked class unchanged");
+    set_string(root, program_key.c_str(), L"EasyMarkdownOwner", L"Other program owner");
+    check(registry::retarget_registered_candidate(root, executable).has_value(), "skip a differently marked program class");
+    check_registered_location(root, previous);
+    check(read_string(root, program_key.c_str(), L"EasyMarkdownOwner") == L"Other program owner", "preserve foreign ownership");
+}
+
+void restoration_preserves_a_different_current_registration() {
+    const TestHive hive;
+    const auto root = hive.root();
+    const auto installed = test_executable();
+    const auto previous = another_executable();
+    const auto other_copy = previous.parent_path() / L"where.exe";
+    constexpr wchar_t file_claims[] = L"Software\\EasyMarkdown\\Capabilities\\FileAssociations";
+    constexpr wchar_t user_choice[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.txt\\UserChoice";
+    const std::vector<std::wstring> custom{L"manualchoice"};
+    set_string(root, user_choice, L"ProgId", L"Other.TextEditor");
+    set_string(root, user_choice, L"Hash", L"Unchanged test selection");
+    check(registry::save_extensions(root, custom).has_value(), "save another custom type");
+    check(registry::register_candidate(root, previous).has_value(), "register the previous executable");
+    check(registry::restore_previous_candidate(root, previous).has_value(), "skip restoration without a prior migration");
+    check(registry::restore_previous_candidate(root, installed).has_value(), "leave an installation that was never taken over alone");
+    check_registered_location(root, previous);
+
+    check(registry::retarget_registered_candidate(root, installed).has_value(), "migrate to the installed path");
+    check(registry::restore_previous_candidate(root, other_copy).has_value(), "skip uninstall of a different path");
+    check_registered_location(root, installed);
+
+    check(registry::register_candidate(root, other_copy).has_value(), "explicitly register a different current executable");
+    check(registry::restore_previous_candidate(root, installed).has_value(), "skip uninstall after the association switched copies");
+    check_registered_location(root, other_copy);
+    check(read_string(root, file_claims, L".manualchoice") == platform::editor_file_prog_id &&
+        read_string(root, user_choice, L"ProgId") == L"Other.TextEditor" &&
+        read_string(root, user_choice, L"Hash") == L"Unchanged test selection", "preserve custom claims and protected defaults");
+}
+
+void restoration_skips_a_missing_previous_executable() {
+    const TestHive hive;
+    const auto root = hive.root();
+    const auto installed = test_executable();
+    const TemporaryExecutable previous(another_executable());
+    check(registry::register_candidate(root, previous.path()).has_value(), "register a disposable executable");
+    check(registry::retarget_registered_candidate(root, installed).has_value(), "migrate while the older copy is still runnable");
+    check(std::filesystem::remove(previous.path()), "remove the older copy before uninstalling");
+    check(registry::restore_previous_candidate(root, installed).has_value(), "skip the vanished previous executable");
+    check_registered_location(root, installed);
+}
+
+void restoration_preserves_overridden_open_command() {
+    const TestHive hive;
+    const auto root = hive.root();
+    const auto installed = test_executable();
+    const auto previous = another_executable();
+    const auto alternate = L"\"" + (previous.parent_path() / L"where.exe").native() + L"\" \"%1\"";
+    const auto program_key = L"Software\\Classes\\" + std::wstring(platform::editor_file_prog_id);
+    const auto open_command = program_key + L"\\shell\\open\\command";
+    check(registry::register_candidate(root, previous).has_value(), "register the previous executable");
+    check(registry::retarget_registered_candidate(root, installed).has_value(), "migrate to the installed path");
+    set_string(root, open_command.c_str(), nullptr, alternate);
+
+    check(registry::restore_previous_candidate(root, installed).has_value(), "skip when the open command changed independently");
+    check(read_string(root, open_command.c_str(), nullptr) == alternate, "keep the actual open command chosen by the user");
+    check(read_string(root, program_key.c_str(), L"EasyMarkdownExecutable") == installed.native(),
+        "do not alter the separate registered path when the open command overrides it");
 }
 
 void registration_guards() {
@@ -366,6 +535,11 @@ int main() {
         {"isolated registration and persistence", persistence_and_registration},
         {"direct defaults preserve existing associations", direct_defaults_preserve_existing_associations},
         {"shell resolves direct default", shell_resolves_direct_default},
+        {"retargeting keeps custom claims and defaults", retargeting_keeps_custom_claims_and_defaults},
+        {"retargeting skips absent and foreign registrations", retargeting_skips_absent_and_foreign_registrations},
+        {"restoration preserves a different current registration", restoration_preserves_a_different_current_registration},
+        {"restoration skips a missing previous executable", restoration_skips_a_missing_previous_executable},
+        {"restoration preserves an overridden open command", restoration_preserves_overridden_open_command},
         {"registration guards", registration_guards}, {"read-only shell query", readonly_shell_query},
     };
     try {

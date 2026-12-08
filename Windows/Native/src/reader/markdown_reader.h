@@ -61,7 +61,7 @@ public:
     void refresh_appearance() noexcept;
     void switch_presentation(document::MarkdownMode mode);
     void set_document_path(std::filesystem::path source_path);
-    void set_formatting(float font_size, float width, bool dark);
+    void set_formatting(float font_size, float width, bool dark, const std::wstring& font_family = {});
     void set_remote_images_allowed(bool allowed);
     void set_images_suspended(bool suspended) noexcept;
     void set_window_active(bool active);

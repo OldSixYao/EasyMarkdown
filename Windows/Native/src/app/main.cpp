@@ -1,6 +1,7 @@
 #include "app/application.h"
 #include "app/update_configuration.h"
 #include "platform/dialogs.h"
+#include "platform/file_associations.h"
 #include "platform/localization.h"
 #include "platform/update_handoff.h"
 
@@ -23,10 +24,30 @@ private:
     HRESULT result_ = OleInitialize(nullptr);
 };
 
+constexpr std::wstring_view refresh_editor_registration = L"--easymarkdown-refresh-file-associations";
+constexpr std::wstring_view restore_editor_registration = L"--easymarkdown-restore-file-associations";
+
+std::optional<int> installer_command(int count, wchar_t* const* arguments) noexcept {
+    if (count != 2 || !arguments) return std::nullopt;
+    using easymarkdown::platform::EditorRegistrationAction;
+    const std::wstring_view option(arguments[1]);
+    if (option != refresh_editor_registration && option != restore_editor_registration) return std::nullopt;
+    const auto action = option == refresh_editor_registration ? EditorRegistrationAction::refresh : EditorRegistrationAction::restore;
+    try {
+        return easymarkdown::platform::update_installed_editor_registration(action).has_value() ? 0 : 1;
+    } catch (...) {
+        return 1;
+    }
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     using easymarkdown::platform::show_error;
+    int count = 0;
+    const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
+        CommandLineToArgvW(GetCommandLineW(), &count), &LocalFree);
+    if (const auto result = installer_command(count, arguments.get())) return *result;
     const OleApartment apartment;
     const INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES};
     if (!apartment.ready() || !InitCommonControlsEx(&controls)) {
@@ -35,9 +56,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     }
     try {
         using easymarkdown::platform::tr;
-        int count = 0;
-        const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
-            CommandLineToArgvW(GetCommandLineW(), &count), &LocalFree);
         namespace updates = easymarkdown::platform::updates;
         updates::UpdateStartup startup;
         std::vector<std::wstring_view> update_arguments;

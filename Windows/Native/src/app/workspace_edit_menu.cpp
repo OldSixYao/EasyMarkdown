@@ -1,6 +1,10 @@
 #include "app/main_window.h"
+#include "platform/localization.h"
 
 #include <Scintilla.h>
+#include <ole2.h>
+#include <UIAutomation.h>
+#include <wrl/implements.h>
 
 namespace easymarkdown::app {
 namespace {
@@ -8,8 +12,96 @@ namespace {
 using enum WindowCommand;
 
 constexpr UINT_PTR history_subclass = 1;
+constexpr UINT_PTR automation_subclass = 1;
 constexpr WindowCommand text_commands[]{undo, redo, cut, copy, paste, select_all};
 constexpr WindowCommand find_commands[]{find, find_next, find_previous, find_replace};
+
+class SearchFieldAccessibility final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IRawElementProviderSimple, IValueProvider> {
+public:
+    SearchFieldAccessibility(HWND field, PCWSTR name) noexcept : field_(field), name_(name) {}
+
+    IFACEMETHODIMP get_ProviderOptions(ProviderOptions* options) noexcept override {
+        *options = static_cast<ProviderOptions>(ProviderOptions_ServerSideProvider | ProviderOptions_OverrideProvider |
+            ProviderOptions_UseComThreading);
+        return S_OK;
+    }
+
+    IFACEMETHODIMP GetPatternProvider(PATTERNID id, IUnknown** provider) noexcept override {
+        *provider = id == UIA_ValuePatternId ? static_cast<IValueProvider*>(this) : nullptr;
+        if (*provider) AddRef();
+        return S_OK;
+    }
+
+    IFACEMETHODIMP GetPropertyValue(PROPERTYID id, VARIANT* value) noexcept override {
+        VariantInit(value);
+        if (id == UIA_ControlTypePropertyId) {
+            value->vt = VT_I4;
+            value->lVal = UIA_EditControlTypeId;
+        } else if (id == UIA_NamePropertyId) {
+            const auto name = SysAllocString(name_);
+            if (!name) return E_OUTOFMEMORY;
+            value->vt = VT_BSTR;
+            value->bstrVal = name;
+        }
+        return S_OK;
+    }
+
+    IFACEMETHODIMP get_HostRawElementProvider(IRawElementProviderSimple** provider) noexcept override {
+        if (field_) return UiaHostProviderFromHwnd(field_, provider);
+        *provider = nullptr;
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    }
+
+    IFACEMETHODIMP SetValue(LPCWSTR text) noexcept override {
+        if (!field_) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!IsWindowEnabled(field_)) return UIA_E_ELEMENTNOTENABLED;
+        if (GetWindowLongPtrW(field_, GWL_STYLE) & ES_READONLY) return E_ACCESSDENIED;
+        const auto limit = static_cast<std::size_t>(SendMessageW(field_, EM_GETLIMITTEXT, 0, 0));
+        if (!text || wcsnlen_s(text, limit + 1) > limit) return E_INVALIDARG;
+        return SetWindowTextW(field_, text) ? S_OK : E_FAIL;
+    }
+
+    IFACEMETHODIMP get_Value(BSTR* text) noexcept override {
+        *text = nullptr;
+        if (!field_) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int length = GetWindowTextLengthW(field_);
+        const auto buffer = SysAllocStringLen(nullptr, static_cast<UINT>(length));
+        if (!buffer) return E_OUTOFMEMORY;
+        GetWindowTextW(field_, buffer, length + 1);
+        *text = buffer;
+        return S_OK;
+    }
+
+    IFACEMETHODIMP get_IsReadOnly(BOOL* readonly) noexcept override {
+        if (!field_) return UIA_E_ELEMENTNOTAVAILABLE;
+        *readonly = (GetWindowLongPtrW(field_, GWL_STYLE) & ES_READONLY) != 0;
+        return S_OK;
+    }
+
+    void disconnect() noexcept {
+        field_ = nullptr;
+        UiaDisconnectProvider(this);
+    }
+
+private:
+    HWND field_;
+    PCWSTR name_;
+};
+
+LRESULT CALLBACK search_accessibility_proc(HWND field, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id,
+    DWORD_PTR context) noexcept {
+    const auto provider = reinterpret_cast<SearchFieldAccessibility*>(context);
+    if (message == WM_GETOBJECT && static_cast<LONG>(lparam) == UiaRootObjectId) {
+        return UiaReturnRawElementProvider(field, wparam, lparam, provider);
+    }
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(field, search_accessibility_proc, id);
+        provider->disconnect();
+        provider->Release();
+    }
+    return DefSubclassProc(field, message, wparam, lparam);
+}
 
 LRESULT send(HWND control, UINT message, WPARAM first = 0, LPARAM second = 0) noexcept {
     return SendMessageW(control, message, first, second);
@@ -145,6 +237,12 @@ void MainWindow::attach_edit_field(HWND input) noexcept {
         auto& state = input == find_input_ ? find_edit_state_ : replace_edit_state_;
         state = {};
         SetWindowSubclass(input, &MainWindow::edit_field_proc, history_subclass, reinterpret_cast<DWORD_PTR>(&state));
+        const auto name = platform::tr(input == find_input_ ? L"在文档中查找" : L"替换为");
+        auto provider = Microsoft::WRL::Make<SearchFieldAccessibility>(input, name);
+        if (provider && SetWindowSubclass(input, search_accessibility_proc, automation_subclass,
+                reinterpret_cast<DWORD_PTR>(provider.Get()))) {
+            static_cast<void>(provider.Detach());
+        }
     }
 }
 
@@ -158,6 +256,16 @@ void MainWindow::edit_field_changed(HWND input) noexcept {
 LRESULT CALLBACK MainWindow::edit_field_proc(HWND input, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR subclass,
     DWORD_PTR data) noexcept {
     auto& state = *reinterpret_cast<EditFieldState*>(data);
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
+        RECT bounds{};
+        if (GetWindowRect(input, &bounds)) {
+            const auto parent = GetParent(input);
+            MapWindowPoints(nullptr, parent, reinterpret_cast<POINT*>(&bounds), 2);
+            const auto dpi = GetDpiForWindow(input);
+            InflateRect(&bounds, platform::workspace_scale(32, dpi), platform::workspace_scale(8, dpi));
+            InvalidateRect(parent, &bounds, FALSE);
+        }
+    }
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(input, &MainWindow::edit_field_proc, subclass);
     }

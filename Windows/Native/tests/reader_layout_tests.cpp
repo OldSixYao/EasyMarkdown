@@ -76,6 +76,41 @@ void check_tables_and_full_presentation() {
     check(layout.measure(image_unit).images.empty(), "retain only alternative text in lightweight reading");
 }
 
+bool uses_font(const reader::TextRunLayout& run, UINT32 position, std::wstring_view expected) {
+    wchar_t name[128]{};
+    return run.text && SUCCEEDED(run.text->GetFontFamilyName(position, name, static_cast<UINT32>(std::size(name)))) && name == expected;
+}
+
+void check_reading_font() {
+    const std::string markdown = "# Heading\n\nBody has `code` here.\n\n```\nplain code\n```";
+    auto model = document::parse_markdown(markdown, document::MarkdownMode::full);
+    check(model && model->blocks.size() == 3, "parse a heading, ordinary text, inline code and fenced code");
+    reader::ReaderLayout layout(*model);
+    layout.resize(480);
+    const auto paragraph = layout.first_unit(1);
+    const auto code = layout.first_unit(2);
+    check(uses_font(layout.measure(paragraph).runs.front(), 0, L"Segoe UI"), "start in the default reading font");
+    check(layout.set_formatting(16, 760, L"Times New Roman") && !layout.cached(paragraph), "reflow when only the family changes");
+    check(uses_font(layout.measure(0).runs.front(), 0, L"Times New Roman"), "apply the reading family to headings");
+    const auto& run = layout.measure(paragraph).runs.front();
+    check(uses_font(run, 0, L"Times New Roman") && uses_font(run, 9, L"Consolas"), "keep inline code monospaced in the new font");
+    check(uses_font(layout.measure(code).runs.front(), 0, L"Consolas"), "keep code blocks monospaced");
+    check(!layout.set_formatting(16, 760, L"Times New Roman"), "reuse layouts for unchanged preferences");
+    auto replacement = document::parse_markdown(markdown + "\n\nAnother paragraph.", document::MarkdownMode::full);
+    check(replacement && layout.replace_document(*model, std::move(*replacement)), "refresh the document layout");
+    check(uses_font(layout.measure(paragraph).runs.front(), 0, L"Times New Roman"), "keep the reading font after refresh");
+    check(layout.set_formatting(16, 760, L"EasyMarkdown Missing Test Font"), "reflow when the configured font is unavailable");
+    check(uses_font(layout.measure(paragraph).runs.front(), 0, L"Segoe UI"), "fall back to the default reading font");
+
+    document::MarkdownDocument plain;
+    plain.blocks.push_back({.kind = document::BlockKind::plain_text, .text = L"Plain preview text"});
+    reader::ReaderLayout preview(plain);
+    preview.resize(480);
+    check(uses_font(preview.measure(0).runs.front(), 0, L"Segoe UI"), "use the default document font in the plain preview");
+    check(preview.set_formatting(16, 760, L"Times New Roman") &&
+        uses_font(preview.measure(0).runs.front(), 0, L"Times New Roman"), "use the configured document font in the plain preview");
+}
+
 void check_image_feedback_geometry() {
     const auto model = document::parse_markdown("![one](one.png)\n\n![two](two.png)\n", document::MarkdownMode::full);
     check(model && model->blocks.size() == 2, "parse both image references");
@@ -323,6 +358,7 @@ int main() {
     try {
         check_viewport_layout();
         check_tables_and_full_presentation();
+        check_reading_font();
         check_html_table_spans_align_and_do_not_split_text();
         check_html_inline_typography();
         check_nested_table_geometry();
@@ -332,7 +368,7 @@ int main() {
         check_unicode_fragment_boundaries();
         check_horizontal_reading();
         check_local_document_resolution();
-        std::cout << "11 headless reader checks passed.\n";
+        std::cout << "12 headless reader checks passed.\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

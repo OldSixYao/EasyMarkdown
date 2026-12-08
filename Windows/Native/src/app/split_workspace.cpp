@@ -1,6 +1,7 @@
 #include "app/main_window.h"
 #include "platform/dialogs.h"
 #include "platform/localization.h"
+#include "platform/window_theme.h"
 
 #include <windowsx.h>
 
@@ -31,13 +32,10 @@ int clamp_pane(int preferred, int available, int minimum) noexcept {
     return std::clamp(preferred, safe_minimum, available - safe_minimum);
 }
 
-int clamp_outline(int pixels, int client_width, UINT dpi) noexcept {
-    const auto maximum = std::max(0, std::min(scale(outline_maximum, dpi), client_width - scale(pane_minimum, dpi)));
+int clamp_outline(int pixels, int client_width, UINT dpi, bool split) noexcept {
+    const int content_minimum = (split ? 2 : 1) * (scale(pane_minimum, dpi) + scale(split_divider_width, dpi));
+    const auto maximum = std::max(0, std::min(scale(outline_maximum, dpi), client_width - content_minimum));
     return std::clamp(pixels, std::min(scale(outline_minimum, dpi), maximum), maximum);
-}
-
-int outline_size(int preferred, int client_width, UINT dpi) noexcept {
-    return clamp_outline(scale(preferred, dpi), client_width, dpi);
 }
 
 struct PanePlacement {
@@ -303,7 +301,7 @@ void MainWindow::scroll_editor_to(std::intptr_t offset) noexcept {
 }
 
 void MainWindow::configure_dividers() noexcept {
-    if (reader_ && !outline_divider_) {
+    if (outline_available() && !outline_divider_) {
         outline_divider_ = add_control(L"STATIC", L"", SS_NOTIFY, outline_divider_id);
         if (outline_divider_) {
             SetWindowSubclass(outline_divider_, divider_proc, outline_divider_id, reinterpret_cast<DWORD_PTR>(this));
@@ -321,6 +319,7 @@ void MainWindow::configure_dividers() noexcept {
         cancel_divider_drag();
     }
     if (outline_divider_) ShowWindow(outline_divider_, show_outline ? SW_SHOWNA : SW_HIDE);
+    if (outline_label_) ShowWindow(outline_label_, show_outline ? SW_SHOWNA : SW_HIDE);
     if (split_divider_) ShowWindow(split_divider_, show_split ? SW_SHOWNA : SW_HIDE);
 }
 
@@ -338,23 +337,27 @@ void MainWindow::sync_preview_notice() noexcept {
     }
 }
 
-void MainWindow::layout_panes(RECT client, int top, UINT dpi) const noexcept {
-    std::array<PanePlacement, 6> panes{};
+void MainWindow::layout_panes(RECT client, int top, UINT dpi) noexcept {
+    std::array<PanePlacement, 7> panes{};
     std::size_t count = 0;
     const auto place = [&](HWND pane, int x, int y, int width, int height) {
         if (pane) panes[count++] = {pane, x, y, width, height};
     };
     const int height = std::max<LONG>(0, client.bottom - top);
     const int divider = scale(split_divider_width, dpi);
+    const auto right_pane = split_active() ? split_preview_view() : nullptr;
     int left = client.left;
     if (outline_visible()) {
-        const int width = outline_size(outline_width_, client.right, dpi);
-        place(outline_, left, top, width, height);
+        const int width = clamp_outline(scale(outline_width_, dpi), client.right, dpi, right_pane != nullptr);
+        const int header = std::min(height, scale(39, dpi));
+        const int inset = scale(19, dpi);
+        sidebar_bounds_ = {left, top, left + width, client.bottom};
+        place(outline_label_, left + inset, top + scale(3, dpi), std::max(0, width - inset - scale(6, dpi)), header);
+        place(outline_, left, top + header, width, height - header);
         left += width;
         place(outline_divider_, left, top, divider, height);
         left += divider;
     }
-    const auto right_pane = split_active() ? split_preview_view() : nullptr;
     if (right_pane) {
         const int available = std::max(0, static_cast<int>(client.right) - left - divider);
         const int editor_width = clamp_pane(static_cast<int>(std::lround(static_cast<float>(available) * split_fraction_)),
@@ -387,9 +390,11 @@ void MainWindow::update_divider_drag(int x, bool commit) noexcept {
     }
     const int divider_width = scale(split_divider_width, dpi);
     const bool resizing_outline = drag.divider == outline_divider_;
-    const int left = !resizing_outline && outline_visible() ? outline_size(outline_width_, client.right, dpi) + divider_width : 0;
+    const bool split = split_active() && split_preview_view();
+    const int left = !resizing_outline && outline_visible()
+        ? clamp_outline(scale(outline_width_, dpi), client.right, dpi, split) + divider_width : 0;
     const int available = std::max(1, static_cast<int>(client.right) - left - divider_width);
-    const int position = resizing_outline ? clamp_outline(x, client.right, dpi)
+    const int position = resizing_outline ? clamp_outline(x, client.right, dpi, split)
         : left + clamp_pane(x - left, available, scale(pane_minimum, dpi));
     POINT edge{position, 0};
     ClientToScreen(window_, &edge);
@@ -424,6 +429,21 @@ LRESULT CALLBACK MainWindow::divider_proc(HWND hwnd, UINT message, WPARAM wparam
     UINT_PTR subclass, DWORD_PTR data) noexcept {
     auto& window = *reinterpret_cast<MainWindow*>(data);
     switch (message) {
+    case WM_ERASEBKGND:
+        return TRUE;
+    case WM_PAINT:
+    case WM_PRINTCLIENT: {
+        PAINTSTRUCT paint{};
+        const auto dc = message == WM_PAINT ? BeginPaint(hwnd, &paint) : reinterpret_cast<HDC>(wparam);
+        RECT area{};
+        GetClientRect(hwnd, &area);
+        const auto colors = platform::workspace_colors(hwnd);
+        const LONG line = hwnd == window.outline_divider_ ? area.left : (area.left + area.right) / 2;
+        platform::fill_theme_rect(dc, area, colors.paper);
+        platform::fill_theme_rect(dc, {line, area.top, line + 1, area.bottom}, colors.border);
+        if (message == WM_PAINT) EndPaint(hwnd, &paint);
+        return 0;
+    }
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
         return TRUE;

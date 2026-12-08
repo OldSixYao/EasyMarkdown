@@ -44,7 +44,9 @@ std::size_t MarkdownReader::active_block() const noexcept { return impl_->active
 void MarkdownReader::refresh_appearance() noexcept { impl_->refresh_appearance(); }
 void MarkdownReader::switch_presentation(document::MarkdownMode mode) { impl_->switch_presentation(mode); }
 void MarkdownReader::set_document_path(std::filesystem::path source_path) { impl_->set_document_path(std::move(source_path)); }
-void MarkdownReader::set_formatting(float font_size, float width, bool dark) { impl_->set_formatting(font_size, width, dark); }
+void MarkdownReader::set_formatting(float font_size, float width, bool dark, const std::wstring& font_family) {
+    impl_->set_formatting(font_size, width, dark, font_family);
+}
 void MarkdownReader::set_remote_images_allowed(bool allowed) { impl_->set_remote_images_allowed(allowed); }
 void MarkdownReader::set_images_suspended(bool suspended) noexcept { impl_->set_images_suspended(suspended); }
 void MarkdownReader::set_window_active(bool active) { impl_->set_window_active(active); }
@@ -424,9 +426,9 @@ void MarkdownReader::Impl::refresh_appearance() noexcept {
     invalidate_snapshot();
 }
 
-void MarkdownReader::Impl::set_formatting(float font_size, float width, bool dark) {
+void MarkdownReader::Impl::set_formatting(float font_size, float width, bool dark, const std::wstring& font_family) {
     const auto old = position();
-    const bool reflow = layout_.set_formatting(font_size, width);
+    const bool reflow = layout_.set_formatting(font_size, width, font_family);
     const bool changed = dark_ != dark;
     dark_ = dark;
     if (changed) refresh_appearance();

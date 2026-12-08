@@ -55,6 +55,9 @@ using EditorExtensionsResult = std::expected<std::vector<std::wstring>, std::err
 
 // Explicit registration can update the launch path of an existing EasyMarkdown registration.
 [[nodiscard]] AssociationResult register_default_editor_candidate(const std::filesystem::path& executable);
+enum class EditorRegistrationAction { refresh, restore };
+// Apply an installer action to the existing registration for the running executable.
+[[nodiscard]] AssociationResult update_installed_editor_registration(EditorRegistrationAction action);
 // Use only after registering the candidate. User-selected and existing defaults are preserved.
 [[nodiscard]] AssociationResult apply_unassigned_editor_defaults(std::span<const std::wstring> requested);
 [[nodiscard]] AssociationResult open_default_editor_settings(HWND owner);

@@ -2,9 +2,11 @@
 
 #include "document/code_highlight.h"
 #include "document/document_file.h"
+#include "platform/document_fonts.h"
 
 #include <windows.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -24,7 +26,7 @@ struct TextMatch {
     std::intptr_t start, end;
 };
 
-enum class EditorEvent { none, save_point, content_changed, trim_undo, edit_requested, scrolled };
+enum class EditorEvent { none, save_point, content_changed, trim_undo, edit_requested, scrolled, selection_changed };
 
 inline constexpr UINT composition_ended = WM_APP + 49;
 
@@ -61,7 +63,7 @@ public:
     void disable_undo() noexcept;
     [[nodiscard]] bool mirror_change(const NMHDR& notice) noexcept;
     void set_source_language(document::CodeLanguage language) noexcept;
-    void set_appearance(float font_size, bool show_line_numbers, bool dark) noexcept;
+    void set_appearance(float font_size, bool show_line_numbers, bool dark, const std::wstring& font_family = {}) noexcept;
     void set_line_numbers(bool shown) noexcept;
     void apply_system_colors() noexcept;
     void update_margin() noexcept;
@@ -87,6 +89,7 @@ private:
     document::CodeLanguage language_{document::CodeLanguage::plain};
     document::CodeLanguage loaded_language_{document::CodeLanguage::plain};
     float font_size_{12.0F};
+    std::array<char, 3 * platform::maximum_document_font_family + 1> font_family_{};
     bool show_line_numbers_{true};
     bool dark_{};
 };

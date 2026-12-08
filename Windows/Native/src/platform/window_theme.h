@@ -23,7 +23,7 @@ inline constexpr ThemeColors dark_colors{
 
 [[nodiscard]] bool high_contrast_enabled() noexcept;
 [[nodiscard]] bool window_is_dark(HWND window) noexcept;
-void apply_window_theme(HWND window, bool dark) noexcept;
+void apply_window_theme(HWND window, bool dark, bool native_client = true) noexcept;
 void theme_container(HWND window) noexcept;
 void apply_control_theme(HWND control) noexcept;
 void set_tooltip_theme(HWND tooltip, bool dark) noexcept;

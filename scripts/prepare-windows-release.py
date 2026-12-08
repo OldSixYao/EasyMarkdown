@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""打包 Windows 原生应用，可为已配置公钥的构建生成签名更新清单和版本说明。"""
+"""生成 Windows 更新压缩包、首次安装包和签名更新清单。"""
 
 import argparse
 import ctypes
@@ -10,12 +10,14 @@ import os
 import plistlib
 import re
 import struct
+import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
+INSTALLER_SCRIPT = ROOT / "Windows/Native/Installer/EasyMarkdown.iss"
 RELEASE_FILES = (
     "EasyMarkdown.exe",
     "Lexilla-LICENSE.txt",
@@ -118,6 +120,20 @@ def build_archive(files, *, stored=False):
     return archive_bytes
 
 
+def build_installer(compiler, destination, files, release, full_version, name):
+    with tempfile.TemporaryDirectory(prefix="EasyMarkdown-setup-", dir=destination) as temporary:
+        staging = Path(temporary)
+        payload = staging / "payload"
+        payload.mkdir()
+        for filename, data in files.items():
+            (payload / filename).write_bytes(data)
+        package_names = "|".join(filename.lower() for filename in files)
+        subprocess.run([str(compiler), "/Qp", f"/DReleaseVersion={release}", f"/DReleaseBuild={full_version}",
+                        f"/DPayloadDir={payload}", f"/DReleaseFiles={package_names}", f"/O{staging}",
+                        f"/F{name.removesuffix('.exe')}", str(INSTALLER_SCRIPT)], check=True)
+        return (staging / name).read_bytes()
+
+
 def load_release_key(signing_key, embedded_public_key):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -214,6 +230,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True, help="由 CMake 安装命令生成的目录")
     parser.add_argument("--destination", type=Path, required=True, help="本地发布产物目录")
+    parser.add_argument("--iscc", type=Path, help="Inno Setup 的 ISCC.exe 路径，用于生成首次安装包")
     parser.add_argument("--signing-key", type=Path, help="存放在仓库外的 P-256 PEM 私钥")
     parser.add_argument("--stored", action="store_true", help="生成 0.1.52 及更早的更新程序可读取的无压缩包")
     args = parser.parse_args()
@@ -221,7 +238,7 @@ def main():
         parser.error("发布打包须在 Windows 上读取应用的内嵌版本资源。")
     source = args.source.resolve(strict=True)
     destination = args.destination.resolve()
-    if source == destination:
+    if destination.is_relative_to(source):
         parser.error("请使用与应用安装目录不同的输出目录。")
     bundle = plistlib.loads((ROOT / "scripts/Info.plist").read_bytes())
     release = bundle["CFBundleShortVersionString"]
@@ -232,8 +249,13 @@ def main():
     embedded_version, embedded_build, embedded_key = embedded_release(executable)
     if embedded_version != release or embedded_build != f"{release}.{build}":
         parser.error("可执行文件版本与 scripts/Info.plist 不一致。")
-    archive_name = f"EasyMarkdown-{release}-windows-{arch}.zip"
-    notes_name = f"{archive_name.removesuffix('.zip')}-notes-v1.txt"
+    compiler = args.iscc.resolve() if args.iscc else None
+    if compiler and (not compiler.is_file() or arch != "x64"):
+        parser.error("首次安装包需要有效的 ISCC.exe 路径和 x64 应用。")
+    base_name = f"EasyMarkdown-{release}-windows-{arch}"
+    archive_name = f"{base_name}.zip"
+    notes_name = f"{base_name}-notes-v1.txt"
+    installer_name = f"{base_name}-setup.exe"
     archive = build_archive(files, stored=args.stored)
     digest = hashlib.sha256(archive).hexdigest()
     signed_artifacts = None
@@ -246,13 +268,26 @@ def main():
     elif (destination / "windows-v1.txt").exists() or (destination / notes_name).exists():
         parser.error("输出目录已有更新签名文件。请为未签名的安装包使用其他目录。")
     destination.mkdir(parents=True, exist_ok=True)
-    write_output(destination / archive_name, archive)
-    write_output(destination / "SHA256SUMS.txt", f"{digest}  {archive_name}\n".encode("ascii"))
+    if not compiler and (destination / installer_name).exists():
+        parser.error("输出目录已有同版本首次安装包，请提供 --iscc 或改用其他目录。")
+    artifacts = [(archive_name, archive)]
+    if compiler:
+        try:
+            installer = build_installer(compiler, destination, files, release, embedded_build, installer_name)
+        except (OSError, subprocess.CalledProcessError) as error:
+            parser.exit(1, f"无法生成首次安装包：{error}\n")
+        artifacts.append((installer_name, installer))
+    for name, contents in artifacts:
+        write_output(destination / name, contents)
+    checksums = "".join(f"{hashlib.sha256(contents).hexdigest()}  {name}\n" for name, contents in artifacts)
+    write_output(destination / "SHA256SUMS.txt", checksums.encode("ascii"))
     if signed_artifacts:
         manifest, notes = signed_artifacts
         write_output(destination / notes_name, notes)
         write_output(destination / "windows-v1.txt", manifest)
-    print(f"Windows 安装包：{destination / archive_name}")
+    print(f"Windows 更新压缩包：{destination / archive_name}")
+    if compiler:
+        print(f"Windows 首次安装包：{destination / installer_name}")
 
 
 if __name__ == "__main__":

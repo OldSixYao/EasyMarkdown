@@ -1,4 +1,5 @@
 #include "app/settings_dialog.h"
+#include "platform/document_fonts.h"
 #include "platform/window_theme.h"
 
 #include <array>
@@ -155,8 +156,9 @@ constexpr Localized appearance_label{L"外观(&A)", L"外觀(&A)", L"&Appearance
 constexpr Localized language_label{L"界面语言(&L)", L"介面語言(&L)", L"App &language"};
 constexpr Localized language_hint{L"语言在下次启动时生效。", L"語言於下次啟動時生效。", L"Applies next time the app opens."};
 constexpr Localized width_label{L"阅读宽度(&W)", L"閱讀寬度(&W)", L"Reading &width"};
+constexpr Localized font_family_label{L"文档字体(&F)", L"文件字型(&F)", L"Document &font"};
 constexpr Localized reader_size_label{L"阅读字号(&R)", L"閱讀字級(&R)", L"&Reading font size"};
-constexpr Localized editor_size_label{L"编辑字号(&E)", L"編輯字級(&E)", L"&Editor font size"};
+constexpr Localized editor_size_label{L"源码字号(&E)", L"原始碼字級(&E)", L"&Source font size"};
 constexpr Localized line_numbers_label{L"显示行号(&N)", L"顯示行號(&N)", L"Show line &numbers"};
 constexpr Localized tabs_label{L"启用文档标签(&T)", L"啟用文件分頁(&T)", L"Enable document &tabs"};
 constexpr Localized remote_images_label{L"加载远程图片(&I)", L"載入遠端圖片(&I)", L"Load remote &images"};
@@ -168,6 +170,8 @@ constexpr Localized last_update_check_label{L"上次检查", L"上次檢查", L"
 constexpr Localized accept_label{L"确定", L"確定", L"OK"};
 constexpr Localized cancel_label{L"取消", L"取消", L"Cancel"};
 constexpr Localized system_option{L"跟随系统", L"跟隨系統", L"System"};
+constexpr Localized default_font_option{L"默认", L"預設", L"Default"};
+constexpr Localized unavailable_font_suffix{L"（不可用）", L"（無法使用）", L" (unavailable)"};
 
 constexpr std::array<Localized, 3> appearances{
     system_option, Localized{L"浅色", L"淺色", L"Light"}, Localized{L"深色", L"深色", L"Dark"},
@@ -182,8 +186,12 @@ constexpr std::array<Localized, 4> widths{
 };
 constexpr std::array width_values{ReaderWidth::compact, ReaderWidth::standard, ReaderWidth::wide, ReaderWidth::full};
 
-constexpr WORD dialog_width = 238;
+constexpr WORD dialog_width = 270;
 constexpr WORD outer_margin = 12;
+constexpr WORD label_width = 77;
+constexpr WORD combo_left = outer_margin + label_width + 4;
+constexpr WORD combo_width = dialog_width - outer_margin - combo_left;
+constexpr WORD size_combo_width = 48;
 constexpr WORD row_step = 21;
 constexpr INT_PTR install_requested = 100;
 constexpr UINT_PTR update_status_timer = 1;
@@ -193,13 +201,20 @@ public:
     explicit SettingsLayout(AppLanguage language) : language_(language) {}
 
     void add_combo(const Localized& label, SettingsControl control) {
-        constexpr WORD label_width = 77;
-        const auto y = line_;
-        template_.add_item(window_static, WS_GROUP | SS_LEFT, outer_margin, y + 3, label_width, 12,
-            static_id, label.for_language(language_));
-        template_.add_item(window_combo_box, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
-            outer_margin + label_width + 4, y, dialog_width - 2 * outer_margin - label_width - 4, 122,
-            static_cast<DWORD>(control), L"");
+        add_labeled_combo(label, control, outer_margin, combo_left, combo_width);
+        line_ += row_step;
+    }
+
+    void add_font_sizes(bool reading, bool source) {
+        constexpr WORD trailing_label = combo_left + size_combo_width + 9;
+        constexpr WORD trailing_combo = dialog_width - outer_margin - size_combo_width;
+        if (reading) {
+            add_labeled_combo(reader_size_label, SettingsControl::reader_font_size, outer_margin, combo_left, size_combo_width);
+        }
+        if (source) {
+            add_labeled_combo(editor_size_label, SettingsControl::editor_font_size,
+                reading ? trailing_label : outer_margin, reading ? trailing_combo : combo_left, size_combo_width);
+        }
         line_ += row_step;
     }
 
@@ -247,6 +262,13 @@ public:
     }
 
 private:
+    void add_labeled_combo(const Localized& label, SettingsControl control, WORD label_x, WORD field_x, WORD field_width) {
+        template_.add_item(window_static, WS_GROUP | SS_LEFT, label_x, line_ + 3, field_x - label_x - 4, 12,
+            static_id, label.for_language(language_));
+        template_.add_item(window_combo_box, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+            field_x, line_, field_width, 122, static_cast<DWORD>(control), L"");
+    }
+
     void add_actions() {
         constexpr WORD button_width = 55;
         constexpr WORD button_height = 16;
@@ -270,6 +292,7 @@ struct DialogState {
     AppLanguage language;
     SettingsOptions options;
     const SettingsSoftwareUpdate* updates{};
+    std::vector<platform::DocumentFontFamily> fonts;
     std::optional<std::chrono::sys_seconds> displayed_check;
     bool check_label_initialized{};
     bool checking_updates{};
@@ -286,10 +309,12 @@ void add_settings(SettingsLayout& dialog, SettingsOptions options) {
     }
     if (options.reader_size) {
         dialog.add_combo(width_label, SettingsControl::reader_width);
-        dialog.add_combo(reader_size_label, SettingsControl::reader_font_size);
     }
-    if (options.editor_size) {
-        dialog.add_combo(editor_size_label, SettingsControl::editor_font_size);
+    if (options.font_family) {
+        dialog.add_combo(font_family_label, SettingsControl::font_family);
+    }
+    if (options.reader_size || options.editor_size) {
+        dialog.add_font_sizes(options.reader_size, options.editor_size);
     }
     if (options.line_numbers) {
         dialog.add_checkbox(line_numbers_label, SettingsControl::line_numbers);
@@ -335,6 +360,27 @@ bool populate_numbers(HWND dialog, SettingsControl control, int minimum, int max
     return select_combo(dialog, control, selected);
 }
 
+bool populate_fonts(HWND dialog, const DialogState& state) {
+    constexpr auto control = SettingsControl::font_family;
+    const auto& preferred = state.settings.font_family;
+    if (!add_combo_choice(dialog, control, default_font_option.for_language(state.language))) return false;
+    int selected = 0;
+    int row = 1;
+    for (const auto& family : state.fonts) {
+        if (!add_combo_choice(dialog, control, family.label.c_str())) return false;
+        if (family.name == preferred || family.label == preferred) selected = row;
+        ++row;
+    }
+    if (selected == 0 && !preferred.empty()) {
+        const auto label = preferred + unavailable_font_suffix.for_language(state.language);
+        if (!add_combo_choice(dialog, control, label.c_str())) return false;
+        selected = row;
+    }
+    const auto popup_width = MulDiv(260, static_cast<int>(GetDpiForWindow(dialog)), USER_DEFAULT_SCREEN_DPI);
+    dlg_message(dialog, control, CB_SETDROPPEDWIDTH, popup_width);
+    return select_combo(dialog, control, selected);
+}
+
 int width_index(ReaderWidth width) noexcept {
     for (std::size_t i = 0; i < width_values.size(); ++i) {
         if (width_values[i] == width) {
@@ -344,7 +390,7 @@ int width_index(ReaderWidth width) noexcept {
     return 1;
 }
 
-bool fill_combos(HWND dialog, const DialogState& state) noexcept {
+bool fill_combos(HWND dialog, const DialogState& state) {
     const auto& settings = state.settings;
     const auto language = state.language;
     const auto& options = state.options;
@@ -354,6 +400,9 @@ bool fill_combos(HWND dialog, const DialogState& state) noexcept {
     }
     if (options.language && !populate_combo(dialog, SettingsControl::language, languages, language,
             static_cast<int>(settings.language))) {
+        return false;
+    }
+    if (options.font_family && !populate_fonts(dialog, state)) {
         return false;
     }
     if (options.reader_size &&
@@ -378,11 +427,19 @@ int selected_index(HWND dialog, SettingsControl control, int fallback) noexcept 
     return index == CB_ERR ? fallback : static_cast<int>(index);
 }
 
+std::wstring selected_font(HWND dialog, const DialogState& state) {
+    const auto row = selected_index(dialog, SettingsControl::font_family, -1);
+    if (row == 0) return {};
+    if (row > 0 && static_cast<std::size_t>(row) <= state.fonts.size()) return state.fonts[static_cast<std::size_t>(row - 1)].name;
+    // The optional last row represents the saved family when it is unavailable.
+    return state.settings.font_family;
+}
+
 bool checked(HWND dialog, SettingsControl control) noexcept {
     return dlg_message(dialog, control, BM_GETCHECK) == BST_CHECKED;
 }
 
-PCWSTR update_date_locale(AppLanguage language) noexcept {
+PCWSTR display_locale(AppLanguage language) noexcept {
     switch (language) {
     case AppLanguage::simplified_chinese: return L"zh-CN";
     case AppLanguage::traditional_chinese: return L"zh-TW";
@@ -406,7 +463,7 @@ std::wstring update_check_time(std::chrono::sys_seconds timestamp, AppLanguage l
     if (!SystemTimeToTzSpecificLocalTimeEx(nullptr, &utc, &local)) {
         return {};
     }
-    const auto locale = update_date_locale(language);
+    const auto locale = display_locale(language);
     std::array<wchar_t, 64> local_date{}, local_time{};
     if (!GetDateFormatEx(locale, DATE_SHORTDATE, &local, nullptr, local_date.data(), static_cast<int>(local_date.size()), nullptr) ||
         !GetTimeFormatEx(locale, TIME_NOSECONDS, &local, nullptr, local_time.data(), static_cast<int>(local_time.size()))) {
@@ -435,7 +492,7 @@ void refresh_update_check(HWND dialog, DialogState& state) {
     state.check_label_initialized = true;
 }
 
-Preferences read_dialog(HWND dialog, const DialogState& state) noexcept {
+Preferences read_dialog(HWND dialog, const DialogState& state) {
     auto settings = state.settings;
     const auto& options = state.options;
     if (options.appearance) {
@@ -445,6 +502,9 @@ Preferences read_dialog(HWND dialog, const DialogState& state) noexcept {
     if (options.language) {
         settings.language = static_cast<AppLanguage>(selected_index(dialog, SettingsControl::language,
             static_cast<int>(settings.language)));
+    }
+    if (options.font_family) {
+        settings.font_family = selected_font(dialog, state);
     }
     if (options.reader_size) {
         const auto width = selected_index(dialog, SettingsControl::reader_width, width_index(settings.reader_width));
@@ -563,6 +623,7 @@ SettingsResult show_settings_dialog(HWND owner, const Preferences& current, AppL
         dialog.add_software_update(*updates);
     }
     DialogState state{.settings = current, .language = effective_language, .options = options, .updates = updates};
+    if (options.font_family) state.fonts = platform::system_document_fonts(display_locale(effective_language));
     const auto result = run_modal_dialog(owner, dialog.finish(), settings_proc, reinterpret_cast<LPARAM>(&state), current.appearance);
     if (!result) {
         return std::unexpected(result.error());

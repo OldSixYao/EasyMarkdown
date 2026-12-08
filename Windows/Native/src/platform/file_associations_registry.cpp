@@ -17,6 +17,9 @@ constexpr wchar_t classes_key[] = L"Software\\Classes\\";
 constexpr wchar_t owner_value[] = L"EasyMarkdownOwner";
 constexpr wchar_t owner_identity[] = L"EasyMarkdown.Native";
 constexpr wchar_t executable_value[] = L"EasyMarkdownExecutable";
+constexpr wchar_t previous_executable_value[] = L"EasyMarkdownPreviousExecutable";
+constexpr wchar_t managed_executable_value[] = L"EasyMarkdownManagedExecutable";
+constexpr wchar_t open_command_key[] = L"shell\\open\\command";
 constexpr DWORD maximum_value_bytes = 64 * 1024;
 
 struct CloseKey {
@@ -63,9 +66,9 @@ bool missing(LSTATUS status) noexcept {
     return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
 }
 
-std::expected<Key, std::error_code> open_key(HKEY root, PCWSTR subkey) {
+std::expected<Key, std::error_code> open_key(HKEY root, PCWSTR subkey, REGSAM access = KEY_READ) {
     HKEY key{};
-    const auto status = RegOpenKeyExW(root, subkey, 0, KEY_READ, &key);
+    const auto status = RegOpenKeyExW(root, subkey, 0, access, &key);
     if (missing(status)) {
         return Key{};
     }
@@ -132,15 +135,19 @@ AssociationResult write_subkey(HKEY root, PCWSTR subkey, const std::wstring& val
     return write_value(key->get(), nullptr, value);
 }
 
-AssociationResult check_registered_application(HKEY root) {
+std::expected<std::optional<std::wstring>, std::error_code> registered_capabilities(HKEY root) {
     const auto key = open_key(root, registered_applications_key);
     if (!key) {
         return std::unexpected(key.error());
     }
     if (!*key) {
-        return {};
+        return std::nullopt;
     }
-    const auto capability = read_value(key->get(), registered_application_name, RRF_RT_REG_SZ);
+    return read_value(key->get(), registered_application_name, RRF_RT_REG_SZ);
+}
+
+AssociationResult check_registered_application(HKEY root) {
+    const auto capability = registered_capabilities(root);
     if (!capability) {
         return std::unexpected(capability.error());
     }
@@ -150,8 +157,17 @@ AssociationResult check_registered_application(HKEY root) {
     return {};
 }
 
+std::expected<bool, std::error_code> application_class_is_owned(HKEY key) {
+    const auto owner = read_value(key, owner_value, RRF_RT_REG_SZ);
+    if (!owner) {
+        if (owner.error().value() == ERROR_UNSUPPORTED_TYPE) return false;
+        return std::unexpected(owner.error());
+    }
+    return *owner && **owner == owner_identity;
+}
+
 std::expected<Key, std::error_code> application_class(HKEY root) {
-    const auto name = L"Software\\Classes\\" + std::wstring(editor_file_prog_id);
+    const auto name = classes_key + std::wstring(editor_file_prog_id);
     HKEY handle{};
     DWORD disposition{};
     const auto status = RegCreateKeyExW(root, name.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
@@ -165,28 +181,25 @@ std::expected<Key, std::error_code> application_class(HKEY root) {
             return std::unexpected(marked.error());
         }
     } else {
-        const auto owner = read_value(key.get(), owner_value, RRF_RT_REG_SZ);
-        if (!owner) {
-            return std::unexpected(owner.error());
+        const auto owned = application_class_is_owned(key.get());
+        if (!owned) {
+            return std::unexpected(owned.error());
         }
-        if (!*owner || **owner != owner_identity) {
+        if (!*owned) {
             return failed(ERROR_ALREADY_EXISTS);
         }
     }
     return key;
 }
 
-AssociationResult write_application_class(HKEY key, const std::filesystem::path& executable, const std::wstring& quoted) {
-    if (const auto title = write_value(key, nullptr, L"EasyMarkdown 文档"); !title) {
-        return title;
-    }
+AssociationResult write_application_location(HKEY key, const std::filesystem::path& executable, const std::wstring& quoted) {
     if (const auto icon = write_subkey(key, L"DefaultIcon", quoted + L",0"); !icon) {
         return icon;
     }
-    if (const auto recorded = write_value(key, executable_value, executable.native()); !recorded) {
-        return recorded;
+    if (const auto command = write_subkey(key, open_command_key, quoted + L" \"%1\""); !command) {
+        return command;
     }
-    return write_subkey(key, L"shell\\open\\command", quoted + L" \"%1\"");
+    return write_value(key, executable_value, executable.native());
 }
 
 EditorExtensionsResult owned_claims(HKEY file_claims) {
@@ -312,18 +325,84 @@ AssociationResult set_unassigned_default(HKEY user_hive, HKEY machine_hive, cons
     return write_value(open_with->get(), editor_file_prog_id.data(), L"");
 }
 
-std::expected<std::wstring, std::error_code> quote_application(const std::filesystem::path& path) {
+std::optional<std::wstring> quote_path(const std::filesystem::path& path) {
     const auto& text = path.native();
     // Windows interprets percent placeholders when invoking a registry shell command.
     if (!path.is_absolute() || text.find(L'\0') != std::wstring::npos
         || text.find_first_of(L"\"%") != std::wstring::npos) {
-        return failed(ERROR_INVALID_NAME);
+        return std::nullopt;
     }
+    return L"\"" + text + L"\"";
+}
+
+std::expected<std::wstring, std::error_code> quote_application(const std::filesystem::path& path) {
+    auto quoted = quote_path(path);
+    if (!quoted) return failed(ERROR_INVALID_NAME);
     DWORD binary_type{};
     if (!GetBinaryTypeW(path.c_str(), &binary_type)) {
         return failed(static_cast<LSTATUS>(GetLastError()));
     }
-    return L"\"" + text + L"\"";
+    return std::move(*quoted);
+}
+
+bool same_text(std::wstring_view left, std::wstring_view right) noexcept {
+    return left.size() == right.size() && CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
+        right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
+}
+
+struct RegisteredCandidate {
+    Key application;
+    Key capabilities;
+    std::filesystem::path executable;
+};
+
+std::expected<std::optional<RegisteredCandidate>, std::error_code> registered_candidate(HKEY user_hive) {
+    const auto registered = registered_capabilities(user_hive);
+    if (!registered) {
+        if (registered.error().value() == ERROR_UNSUPPORTED_TYPE) return std::nullopt;
+        return std::unexpected(registered.error());
+    }
+    if (!*registered || **registered != capabilities_key) return std::nullopt;
+
+    const auto path = classes_key + std::wstring(editor_file_prog_id);
+    auto application = open_key(user_hive, path.c_str(), KEY_READ | KEY_WRITE);
+    if (!application) return std::unexpected(application.error());
+    if (!*application) return std::nullopt;
+    const auto owned = application_class_is_owned(application->get());
+    if (!owned) return std::unexpected(owned.error());
+    if (!*owned) return std::nullopt;
+
+    auto capabilities = open_key(user_hive, capabilities_key, KEY_SET_VALUE);
+    if (!capabilities) return std::unexpected(capabilities.error());
+    if (!*capabilities) return std::nullopt;
+    const auto executable = read_value(application->get(), executable_value, RRF_RT_REG_SZ);
+    if (!executable) return std::unexpected(executable.error());
+    if (!*executable) return std::nullopt;
+    return RegisteredCandidate{std::move(*application), std::move(*capabilities), **executable};
+}
+
+std::expected<bool, std::error_code> registered_command_matches(const RegisteredCandidate& registration) {
+    const auto quoted = quote_path(registration.executable);
+    if (!quoted) return false;
+    const auto command_key = open_key(registration.application.get(), open_command_key);
+    if (!command_key) return std::unexpected(command_key.error());
+    if (!*command_key) return false;
+    const auto command = read_value(command_key->get(), nullptr, RRF_RT_REG_SZ);
+    if (!command) return std::unexpected(command.error());
+    return *command && same_text(**command, *quoted + L" \"%1\"");
+}
+
+AssociationResult save_previous_candidate(HKEY application, const std::filesystem::path& previous,
+    const std::filesystem::path& managed) {
+    const std::wstring_view original = quote_application(previous) ? std::wstring_view(previous.native()) : std::wstring_view{};
+    if (const auto saved = write_value(application, previous_executable_value, std::wstring(original)); !saved) return saved;
+    return write_value(application, managed_executable_value, managed.native());
+}
+
+AssociationResult write_candidate_location(const RegisteredCandidate& registration, const std::filesystem::path& target,
+    const std::wstring& quoted) {
+    if (const auto icon = write_value(registration.capabilities.get(), L"ApplicationIcon", quoted + L",0"); !icon) return icon;
+    return write_application_location(registration.application.get(), target, quoted);
 }
 
 } // namespace
@@ -404,10 +483,61 @@ AssociationResult register_candidate(HKEY user_hive, const std::filesystem::path
     if (!applications) {
         return std::unexpected(applications.error());
     }
-    if (const auto set = write_application_class(application->get(), normalized_executable, *command); !set) {
+    if (const auto title = write_value(application->get(), nullptr, L"EasyMarkdown 文档"); !title) {
+        return title;
+    }
+    if (const auto set = write_application_location(application->get(), normalized_executable, *command); !set) {
         return set;
     }
     return write_value(applications->get(), registered_application_name, capabilities_key);
+}
+
+AssociationResult retarget_registered_candidate(HKEY user_hive, const std::filesystem::path& executable) {
+    const RegistrationLock lock;
+    if (lock.error() != ERROR_SUCCESS) return failed(lock.error());
+    const auto registration = registered_candidate(user_hive);
+    if (!registration) return std::unexpected(registration.error());
+    if (!*registration) return {};
+    const auto& current = **registration;
+    const auto matches = registered_command_matches(current);
+    if (!matches) return std::unexpected(matches.error());
+    if (!*matches) return {};
+    const auto target = executable.lexically_normal();
+    const auto quoted = quote_application(target);
+    if (!quoted) return std::unexpected(quoted.error());
+    if (!same_text(current.executable.native(), target.native())) {
+        if (const auto saved = save_previous_candidate(current.application.get(), current.executable, target); !saved) return saved;
+    }
+    return write_candidate_location(current, target, *quoted);
+}
+
+AssociationResult restore_previous_candidate(HKEY user_hive, const std::filesystem::path& executable) {
+    const RegistrationLock lock;
+    if (lock.error() != ERROR_SUCCESS) return failed(lock.error());
+    const auto registration = registered_candidate(user_hive);
+    if (!registration) return std::unexpected(registration.error());
+    if (!*registration) return {};
+    const auto& current = **registration;
+    const auto installed = executable.lexically_normal();
+    if (!same_text(current.executable.native(), installed.native())) return {};
+    const auto managed = read_value(current.application.get(), managed_executable_value, RRF_RT_REG_SZ);
+    if (!managed) return std::unexpected(managed.error());
+    if (!*managed || !same_text(**managed, installed.native())) return {};
+    const auto matches = registered_command_matches(current);
+    if (!matches) return std::unexpected(matches.error());
+    if (!*matches) return {};
+
+    const auto previous = read_value(current.application.get(), previous_executable_value, RRF_RT_REG_SZ);
+    if (!previous) return std::unexpected(previous.error());
+    if (!*previous) return {};
+    const auto quoted = quote_application(**previous);
+    if (!quoted) return {};
+    if (const auto restored = write_candidate_location(current, **previous, *quoted); !restored) return restored;
+    for (const auto* value : {managed_executable_value, previous_executable_value}) {
+        const auto status = RegDeleteValueW(current.application.get(), value);
+        if (status != ERROR_SUCCESS && !missing(status)) return failed(status);
+    }
+    return {};
 }
 
 AssociationResult apply_unassigned_defaults(HKEY user_hive, HKEY machine_hive, std::span<const std::wstring> requested,

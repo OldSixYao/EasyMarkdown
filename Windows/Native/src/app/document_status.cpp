@@ -1,5 +1,6 @@
 #include "app/document_status.h"
 #include "platform/window_theme.h"
+#include "platform/workspace_appearance.h"
 
 #include <Scintilla.h>
 #include <commctrl.h>
@@ -21,10 +22,6 @@ using document::TextStatistics;
 using platform::AppLanguage;
 
 constexpr PCWSTR class_name = L"EasyMarkdown.DocumentStatus";
-constexpr COLORREF dark_background = RGB(31, 35, 42);
-constexpr COLORREF dark_foreground = RGB(224, 227, 232);
-constexpr COLORREF dark_border = RGB(55, 59, 67);
-
 int scale(int pixels, UINT dpi) noexcept {
     return MulDiv(pixels, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
 }
@@ -130,9 +127,6 @@ std::wstring status_text(TextStatistics statistics, bool selection, AppLanguage 
 DocumentStatus::~DocumentStatus() {
     if (bar_) {
         DestroyWindow(bar_);
-    }
-    if (dark_background_) {
-        DeleteObject(dark_background_);
     }
 }
 
@@ -351,12 +345,7 @@ void DocumentStatus::set_font(HFONT font) noexcept {
 }
 
 void DocumentStatus::set_appearance(bool dark) noexcept {
-    const bool high_contrast = platform::high_contrast_enabled();
-    if (dark && !high_contrast && !dark_background_) {
-        dark_background_ = CreateSolidBrush(dark_background);
-    }
-    dark_ = dark && !high_contrast && dark_background_;
-    platform::set_tooltip_theme(tooltip_, dark_);
+    platform::set_tooltip_theme(tooltip_, dark);
     if (bar_) {
         RedrawWindow(bar_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
@@ -392,8 +381,8 @@ int DocumentStatus::layout(RECT client, UINT dpi) const noexcept {
     if (!bar_ || !(GetWindowLongW(bar_, GWL_STYLE) & WS_VISIBLE)) {
         return 0;
     }
-    const auto height = std::min(scale(28, dpi), std::max<int>(0, client.bottom - client.top));
-    const auto inset = scale(12, dpi);
+    const auto height = std::min(scale(25, dpi), std::max<int>(0, client.bottom - client.top));
+    const auto inset = scale(15, dpi);
     const auto width = std::max<int>(0, client.right - client.left);
     const auto text_width = std::max(0, width / 2 - inset);
     MoveWindow(bar_, client.left, client.bottom - height, width, height, TRUE);
@@ -418,21 +407,19 @@ LRESULT CALLBACK DocumentStatus::window_proc(HWND window, UINT message, WPARAM w
     }
     if (self && message == WM_CTLCOLORSTATIC) {
         const auto dc = reinterpret_cast<HDC>(wparam);
-        SetBkMode(dc, OPAQUE);
-        SetBkColor(dc, self->dark_ ? dark_background : GetSysColor(COLOR_BTNFACE));
-        SetTextColor(dc, self->dark_ ? dark_foreground : GetSysColor(COLOR_BTNTEXT));
-        return reinterpret_cast<LRESULT>(self->dark_ ? self->dark_background_ : GetSysColorBrush(COLOR_BTNFACE));
+        const auto colors = platform::workspace_colors(window);
+        return reinterpret_cast<LRESULT>(platform::workspace_control_colors(dc, colors.toolbar, colors.muted));
     }
-    if (self && message == WM_PAINT) {
+    if (self && message == WM_ERASEBKGND) return TRUE;
+    if (self && (message == WM_PAINT || message == WM_PRINTCLIENT)) {
         PAINTSTRUCT paint{};
-        const auto dc = BeginPaint(window, &paint);
-        FillRect(dc, &paint.rcPaint, self->dark_ ? self->dark_background_ : GetSysColorBrush(COLOR_BTNFACE));
-        RECT border{};
-        GetClientRect(window, &border);
-        border.bottom = 1;
-        SetBkColor(dc, self->dark_ ? dark_border : GetSysColor(COLOR_3DSHADOW));
-        ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &border, nullptr, 0, nullptr);
-        EndPaint(window, &paint);
+        const auto dc = message == WM_PAINT ? BeginPaint(window, &paint) : reinterpret_cast<HDC>(wparam);
+        const auto colors = platform::workspace_colors(window);
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        platform::fill_theme_rect(dc, bounds, colors.toolbar);
+        platform::fill_theme_rect(dc, {bounds.left, bounds.top, bounds.right, bounds.top + 1}, colors.border);
+        if (message == WM_PAINT) EndPaint(window, &paint);
         return 0;
     }
     return DefWindowProcW(window, message, wparam, lparam);

@@ -1,5 +1,6 @@
 #include "app/document_tabs.h"
 #include "platform/window_theme.h"
+#include "platform/workspace_appearance.h"
 
 #include <commctrl.h>
 
@@ -170,18 +171,19 @@ COLORREF sample_tab_color(HWND pane, POINT point) {
 void test_native_appearance(app::DocumentTabCoordinator& tabs, HWND host, HWND pane, const RECT& selected) {
     HIGHCONTRASTW contrast{sizeof(contrast)};
     if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) && (contrast.dwFlags & HCF_HIGHCONTRASTON)) return;
-    const POINT point{selected.left + 5, selected.top + 6};
+    const auto dpi = GetDpiForWindow(pane);
+    const POINT point{selected.left + platform::workspace_scale(7, dpi), (selected.top + selected.bottom) / 2};
     platform::apply_window_theme(host, false);
     tabs.refresh_theme(host);
     const auto light = sample_tab_color(pane, point);
-    require(light != RGB(0, 0, 0), "the light tab sample contains a painted background");
+    const auto light_colors = platform::workspace_colors(host);
+    require(light == light_colors.raised, "the selected light tab is raised above the strip");
+    require(sample_tab_color(pane, {selected.left + 1, selected.top + 1}) == light_colors.sidebar,
+        "the selected tab leaves an inset around its surface");
     platform::apply_window_theme(host, true);
     tabs.refresh_theme(host);
     const auto dark = sample_tab_color(pane, point);
-    if (dark != platform::dark_colors.button || dark == light) {
-        std::cerr << "Light " << light << ", dark " << dark << ", expected " << platform::dark_colors.button << '\n';
-    }
-    require(dark == platform::dark_colors.button && dark != light,
+    require(dark == platform::workspace_colors(host).raised && dark != light,
         "the native tab strip applies the application dark theme");
     RECT after{};
     require(TabCtrl_GetItemRect(pane, 1, &after) && EqualRect(&selected, &after) && TabCtrl_GetCurSel(pane) == 1,

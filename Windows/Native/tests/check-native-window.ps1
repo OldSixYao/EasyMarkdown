@@ -5,11 +5,15 @@ param(
     [switch] $WorkspaceToolbarOnly,
     [switch] $CompositionOnly,
     [switch] $DividerDragOnly,
-    [switch] $AppearanceOnly
+    [switch] $AppearanceOnly,
+    [switch] $SourceOutlineOnly,
+    [switch] $FontsOnly
 )
 
 . (Join-Path $PSScriptRoot native-window-harness.ps1) -Executable $Executable
 . (Join-Path $PSScriptRoot edit-menu-check.ps1)
+. (Join-Path $PSScriptRoot source-outline-check.ps1)
+. (Join-Path $PSScriptRoot font-settings-check.ps1)
 
 function Test-EmptyWindow([string] $Path, [string] $Source) {
     $app = Start-TestApp
@@ -649,7 +653,18 @@ function Test-ConfigurationFormatting([string] $Path, [string] $Unicode, [Text.U
     finally { Dispose-TestApp $app }
 }
 
+function Set-AccessibleSearchText([IntPtr] $Control, [string] $Name, [string] $Text) {
+    $element = [System.Windows.Automation.AutomationElement]::FromHandle($Control)
+    Assert-That ($element.Current.Name -ceq $Name -and
+        $element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) 'The search field has the wrong accessible name or role.'
+    $value = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    Assert-That (-not $value.Current.IsReadOnly) 'The search field is read-only to assistive technology.'
+    $value.SetValue($Text)
+    Assert-That ($value.Current.Value -ceq $Text) 'The search field did not expose its new value.'
+}
+
 function Test-Replace([string] $Path, [string] $Replacement, [Text.UTF8Encoding] $Codec) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $source = "# word Word`r`n`r`nWORD`r`n"
     [IO.File]::WriteAllText($Path, $source, $Codec)
     $app = Start-TestApp $Path
@@ -658,7 +673,8 @@ function Test-Replace([string] $Path, [string] $Replacement, [Text.UTF8Encoding]
         [void] (Wait-ForReader $app $window)
         [EasyMarkdownNativeChecks]::Post($window, $wmCommand, $showSearch, [IntPtr]::Zero)
         $field = Wait-For $app 'the rendered search field' { Get-VisibleControl $window $searchField }
-        [EasyMarkdownNativeChecks]::SetText($field, 'word')
+        $findName = -join [char[]](0x5728, 0x6587, 0x6863, 0x4E2D, 0x67E5, 0x627E)
+        Set-AccessibleSearchText $field $findName 'word'
         [void] (Wait-For $app 'three rendered matches' {
             $count = Get-VisibleControl $window $searchCount
             $count -and [EasyMarkdownNativeChecks]::Caption($count).Contains('3')
@@ -666,7 +682,8 @@ function Test-Replace([string] $Path, [string] $Replacement, [Text.UTF8Encoding]
         Click-Control $app $window 219 'Replace from rendered search'
         $replacementField = Wait-For $app 'the replacement field' { Get-VisibleControl $window 223 }
         $editor = Wait-For $app 'the editable source' { Get-VisibleControl $window $sourceControl }
-        [EasyMarkdownNativeChecks]::SetText($replacementField, $Replacement)
+        $replaceName = -join [char[]](0x66FF, 0x6362, 0x4E3A)
+        Set-AccessibleSearchText $replacementField $replaceName $Replacement
         $wmKeyDown = 0x0100
         $wmImeStartComposition = 0x010D
         $wmImeEndComposition = 0x010E
@@ -706,7 +723,7 @@ function Test-Replace([string] $Path, [string] $Replacement, [Text.UTF8Encoding]
         [EasyMarkdownNativeChecks]::Post($window, $wmClose, 0, [IntPtr]::Zero)
         Assert-CleanExit $app
         Assert-FileBytes $Path ($Codec.GetPreamble() + $Codec.GetBytes($source))
-        Write-Output 'Passed rendered find, IME key routing, Unicode replacement, Replace All, and grouped undo.'
+        Write-Output 'Passed accessible fields, rendered find, IME key routing, Unicode replacement, Replace All, and grouped undo.'
     }
     finally { Dispose-TestApp $app }
 }
@@ -1147,17 +1164,62 @@ function Test-WorkspaceToolbar([string] $Path, [Text.UTF8Encoding] $Codec) {
     $saveButton = 234
     $doneButton = 235
     $dirtyStatus = 236
+    $readingMode = 241
+    $sourceMode = 242
+    $sourceEditMode = 243
+    $outlineLabel = 244
     $buttonGetCheck = 0x00F0
+    $keyDown = 0x0100
+    $escape = 0x1B
     $source = "# Workspace`r`n`r`nDocument actions.`r`n"
+    $neighbor = Join-Path ([IO.Path]::GetDirectoryName($Path)) 'workspace-tab-neighbor.md'
     [IO.File]::WriteAllText($Path, $source, $Codec)
-    $app = Start-TestApp $Path
+    [IO.File]::WriteAllText($neighbor, '# A second document', $Codec)
+    $app = Start-TestDocuments @($neighbor, $Path)
     try {
-        $window = Wait-ForWindow $app $mainClass ''
+        $caption = [IO.Path]::GetFileName($Path) + ' ' + [char]0x2014 + ' EasyMarkdown'
+        $window = Wait-ForWindow $app $mainClass $caption
         $reader = Wait-ForReader $app $window
         $edit = Wait-For $app 'the workspace Edit button' { Get-VisibleControl $window $editButton }
         Assert-That ([EasyMarkdownNativeChecks]::ClassName($edit) -eq 'Button') 'Workspace Edit is not a native button.'
         Assert-That (-not (Get-VisibleControl $window $doneButton)) 'Reading shows edit-only actions.'
         $outline = Wait-For $app 'the workspace Outline button' { Get-VisibleControl $window $outlineButton }
+        $findControl = Get-VisibleControl $window $searchButton
+        $outlineBox = [EasyMarkdownToolbarGeometry]::Bounds($outline)
+        $editBox = [EasyMarkdownToolbarGeometry]::Bounds($edit)
+        $findBox = [EasyMarkdownToolbarGeometry]::Bounds($findControl)
+        $frame = [EasyMarkdownToolbarGeometry]::Bounds($window)
+        Assert-That ($findBox.Left -gt ($frame.Left + $frame.Right) / 2 -and $editBox.Left -ge $findBox.Right -and
+            $outlineBox.Top -eq $editBox.Top) 'Find and Edit must form a group on the right of the workspace toolbar.'
+        $read = Get-VisibleControl $window $readingMode
+        $sourceView = Get-VisibleControl $window $sourceMode
+        Assert-That ($read -and $sourceView) 'Reading and Source must appear as a view selector.'
+        $readBox = [EasyMarkdownToolbarGeometry]::Bounds($read)
+        $sourceBox = [EasyMarkdownToolbarGeometry]::Bounds($sourceView)
+        Assert-That ($outlineBox.Right -lt $readBox.Left -and $readBox.Right -eq $sourceBox.Left -and
+            $sourceBox.Right -lt $findBox.Left) 'The two view segments must stay adjacent between the toolbar groups.'
+        $tabBand = Wait-For $app 'the document tab strip' { Get-VisibleControl $window 220 }
+        Assert-That ([EasyMarkdownToolbarGeometry]::Bounds($tabBand).Top -ge $editBox.Bottom) 'The tab strip covers the toolbar.'
+        Assert-That ([EasyMarkdownNativeChecks]::Send($read, $buttonGetCheck, 0, 0) -eq 1) 'Reading is not selected.'
+        Click-Control $app $window $sourceMode 'select read-only source'
+        [void] (Wait-For $app 'read-only source and its selected segment' {
+            $view = Get-VisibleControl $window $sourceControl
+            $view -and [EasyMarkdownNativeChecks]::Send($view, $sciGetReadOnly, 0, 0) -eq 1 -and
+                [EasyMarkdownNativeChecks]::Send($sourceView, $buttonGetCheck, 0, 0) -eq 1 -and
+                [EasyMarkdownNativeChecks]::Send($read, $buttonGetCheck, 0, 0) -eq 0
+        })
+        Click-Control $app $window $readingMode 'return to rendered reading'
+        $reader = Wait-ForReader $app $window
+        $documentMenu = [EasyMarkdownNativeChecks]::GetSubMenu([EasyMarkdownNativeChecks]::GetMenu($window), 2)
+        [void] [EasyMarkdownNativeChecks]::Send($window, $wmCommand, $reading, 0)
+        Click-Control $app $window $sourceMode 'show source after lightweight reading'
+        [void] (Wait-For $app 'read-only source after lightweight reading' { Get-VisibleControl $window $sourceControl })
+        Click-Control $app $window $readingMode 'restore the previous reading mode'
+        $reader = Wait-For $app 'the previous Markdown presentation' {
+            if ([EasyMarkdownNativeChecks]::GetMenuState($documentMenu, $reading, 0) -band 8) {
+                Get-VisibleControl $window $readerControl
+            }
+        }
         $wasOutlineShown = $null -ne (Get-VisibleControl $window 206)
         Click-Control $app $window $outlineButton 'the workspace Outline button'
         [void] (Wait-For $app 'the toggled outline' { ($null -ne (Get-VisibleControl $window 206)) -ne $wasOutlineShown })
@@ -1167,7 +1229,10 @@ function Test-WorkspaceToolbar([string] $Path, [Text.UTF8Encoding] $Codec) {
         [EasyMarkdownNativeChecks]::Post($reader, 0x0100, 9, [IntPtr]::Zero)
         [void] (Wait-For $app 'keyboard focus on the native Outline button' { [EasyMarkdownToolbarGeometry]::Focus($window) -eq $outline })
         [EasyMarkdownNativeChecks]::Post($outline, 0x0100, 0x0D, [IntPtr]::Zero)
-        [void] (Wait-For $app 'the outline restored by Enter' { ($null -ne (Get-VisibleControl $window 206)) -eq $wasOutlineShown })
+        [void] (Wait-For $app 'the outline and its title restored by Enter' {
+            (($null -ne (Get-VisibleControl $window $outlineControl)) -eq $wasOutlineShown) -and
+                (($null -ne (Get-VisibleControl $window $outlineLabel)) -eq $wasOutlineShown)
+        })
 
         Click-Control $app $window $searchButton 'the workspace Find button'
         [void] (Wait-For $app 'workspace find field' { Get-VisibleControl $window $searchField })
@@ -1178,10 +1243,11 @@ function Test-WorkspaceToolbar([string] $Path, [Text.UTF8Encoding] $Codec) {
         $editor = Wait-For $app 'editable source from the workspace toolbar' { Get-VisibleControl $window $sourceControl }
         $saveControl = Wait-For $app 'workspace Save button' { Get-VisibleControl $window $saveButton }
         Assert-That (-not [EasyMarkdownToolbarGeometry]::IsWindowEnabled($saveControl)) 'A clean workspace enables Save.'
-        $findControl = Get-VisibleControl $window $searchButton
+        $editSourceView = Get-VisibleControl $window $sourceEditMode
+        Assert-That ($editSourceView -and [EasyMarkdownNativeChecks]::Send($editSourceView, $buttonGetCheck, 0, 0) -eq 1) 'Editing does not select its Source segment.'
         [EasyMarkdownNativeChecks]::Post($editor, 0x0100, 0x75, [IntPtr]::Zero)
         [void] (Wait-For $app 'F6 moving from the editor back to the workspace toolbar' {
-            [EasyMarkdownToolbarGeometry]::Focus($window) -eq $findControl
+            [EasyMarkdownToolbarGeometry]::Focus($window) -eq $outline
         })
         Click-Control $app $window $splitButton 'the workspace Split button'
         $reader = Wait-ForReader $app $window
@@ -1189,9 +1255,13 @@ function Test-WorkspaceToolbar([string] $Path, [Text.UTF8Encoding] $Codec) {
         Assert-That ([EasyMarkdownNativeChecks]::Send($sync, $buttonGetCheck, 0, 0) -eq 1) 'Split does not initially synchronize scrolling.'
         Click-Control $app $window $syncButton 'toggle workspace scroll synchronization'
         [void] (Wait-For $app 'unsynchronized scroll button' { [EasyMarkdownNativeChecks]::Send($sync, $buttonGetCheck, 0, 0) -eq 0 })
+        Click-Control $app $window $splitButton 'select the active Split segment again'
+        Assert-That ([EasyMarkdownNativeChecks]::IsWindowVisible($reader)) 'Selecting Split again left the split view.'
         Test-SplitReaderStatistics $app $window $reader
         Test-SettingsWithDocumentOpen $app $window $editor $reader $source
 
+        $context = [EasyMarkdownToolbarGeometry]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        Assert-That ($context -ne [IntPtr]::Zero) 'The narrow workspace test could not use physical coordinates.'
         [EasyMarkdownToolbarGeometry]::Narrow($window)
         [void] [EasyMarkdownNativeChecks]::Send($editor, $sciGoToPosition, $Codec.GetByteCount($source), 0)
         [void] [EasyMarkdownNativeChecks]::Send($editor, $wmChar, 0x21, 1)
@@ -1199,17 +1269,31 @@ function Test-WorkspaceToolbar([string] $Path, [Text.UTF8Encoding] $Codec) {
         $frame = [EasyMarkdownToolbarGeometry]::Bounds($window)
         $pane = [EasyMarkdownToolbarGeometry]::Bounds($editor)
         Assert-That ($pane.Right -gt $pane.Left -and $pane.Bottom -gt $pane.Top) 'The narrow toolbar leaves no space for the document.'
-        $previousBox = $null
-        foreach ($id in @($outlineButton, $searchButton, $splitButton, $syncButton, $saveButton, $doneButton, $dirtyStatus)) {
+        $boxes = @()
+        foreach ($id in @($outlineButton, $dirtyStatus, $sourceEditMode, $splitButton, $syncButton, $searchButton, $saveButton, $doneButton)) {
             $button = Wait-For $app "workspace toolbar control $id at narrow width" { Get-VisibleControl $window $id }
             $box = [EasyMarkdownToolbarGeometry]::Bounds($button)
             Assert-That ($box.Left -gt $frame.Left -and $box.Right -lt $frame.Right -and $box.Right -gt $box.Left -and
                 $box.Bottom -gt $box.Top -and $box.Bottom -le $pane.Top) "Workspace control $id is clipped or covers the document."
-            if ($null -ne $previousBox -and $previousBox.Top -eq $box.Top) {
-                Assert-That ($previousBox.Right -le $box.Left) "Workspace control $id overlaps another command."
+            foreach ($previousBox in $boxes) {
+                Assert-That ($previousBox.Right -le $box.Left -or $box.Right -le $previousBox.Left -or
+                    $previousBox.Bottom -le $box.Top -or $box.Bottom -le $previousBox.Top) "Workspace control $id overlaps another command."
             }
-            $previousBox = $box
+            $boxes += $box
         }
+        $preview = [EasyMarkdownToolbarGeometry]::Bounds($reader)
+        $minimumPane = (179 * [EasyMarkdownToolbarGeometry]::GetDpiForWindow($window)) / 96
+        Assert-That (($pane.Right - $pane.Left) -ge $minimumPane -and ($preview.Right - $preview.Left) -ge $minimumPane) `
+            "The sidebar squeezes the two document panes ($($pane.Right - $pane.Left), $($preview.Right - $preview.Left)) below $minimumPane pixels."
+        Click-Control $app $window $searchButton 'open Find at narrow width'
+        $field = Wait-For $app 'the focused narrow Find field' {
+            $control = Get-VisibleControl $window $searchField
+            if ($control -and [EasyMarkdownToolbarGeometry]::Focus($window) -eq $control) { $control }
+        }
+        $fieldBox = [EasyMarkdownToolbarGeometry]::Bounds($field)
+        Assert-That ($fieldBox.Right - $fieldBox.Left -ge $minimumPane / 2) 'The narrow Find field is clipped.'
+        [EasyMarkdownNativeChecks]::Post($field, $keyDown, $escape, [IntPtr]1)
+        [void] (Wait-For $app 'Esc to close the narrow Find field' { -not (Get-VisibleControl $window $searchField) })
         Click-Control $app $window $saveButton 'save from the workspace toolbar'
         [void] (Wait-For $app 'clean state after toolbar Save' { -not (Get-VisibleControl $window $dirtyStatus) })
         Assert-FileBytes $Path ($Codec.GetPreamble() + $Codec.GetBytes($source + '!'))
@@ -1220,11 +1304,14 @@ function Test-WorkspaceToolbar([string] $Path, [Text.UTF8Encoding] $Codec) {
             (Get-VisibleControl $window $readerControl) -and -not (Get-VisibleControl $window $sourceControl)
         })
         Assert-FileBytes $Path ($Codec.GetPreamble() + $Codec.GetBytes($source + '!?'))
-        [EasyMarkdownNativeChecks]::Post($window, $wmClose, 0, [IntPtr]::Zero)
+        [EasyMarkdownNativeChecks]::Post($window, $wmCommand, 1024, [IntPtr]::Zero) # Exit all documents.
         Assert-CleanExit $app
         Write-Output 'Passed native workspace toolbar, keyboard access, open-document settings, selection statistics, narrow layout, and saving.'
     }
-    finally { Dispose-TestApp $app }
+    finally {
+        if (Test-Path variable:context) { [void] [EasyMarkdownToolbarGeometry]::SetThreadDpiAwarenessContext($context) }
+        Dispose-TestApp $app
+    }
 }
 
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -1253,6 +1340,14 @@ try {
         Test-WindowAppearance (Join-Path $fixture 'appearance.md') $codec
         return
     }
+    if ($SourceOutlineOnly) {
+        Test-SourceOutline (Join-Path $fixture 'source-outline.md') $unicode $codec
+        return
+    }
+    if ($FontsOnly) {
+        Test-DocumentFontSettings (Join-Path $fixture 'document-fonts.md') $codec
+        return
+    }
     Test-EditMenu (Join-Path $fixture 'edit-menu.md') $codec
     if ($EditMenuOnly) { return }
     [IO.File]::WriteAllText($path, $source, $codec)
@@ -1260,6 +1355,7 @@ try {
     Test-DocumentWindow $path $source $codec
     Test-DeferredExternalReload (Join-Path $fixture 'automatic-reload.txt') (Join-Path $fixture 'neighbor.txt') $codec
     Test-ReadingWorkspace (Join-Path $fixture 'reading.md') $unicode $codec
+    Test-SourceOutline (Join-Path $fixture 'source-outline.md') $unicode $codec
     Test-DividerDragging (Join-Path $fixture 'dividers.md') $codec
     Test-OversizeReadingFallback (Join-Path $fixture 'oversized.md') $codec
     Test-MaximumUtf16Document (Join-Path $fixture 'largest.md')
@@ -1267,6 +1363,7 @@ try {
     Test-ConfigurationFormatting (Join-Path $fixture 'format.json') $unicode $codec
     Test-Replace (Join-Path $fixture 'replace.md') $unicode $codec
     Test-WorkspaceToolbar (Join-Path $fixture 'workspace-toolbar.md') $codec
+    Test-DocumentFontSettings (Join-Path $fixture 'document-fonts.md') $codec
     Test-WindowAppearance (Join-Path $fixture 'appearance.md') $codec
 }
 finally {

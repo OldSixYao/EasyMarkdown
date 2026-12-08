@@ -2,6 +2,7 @@
 #include "platform/localization.h"
 #include "platform/preferences.h"
 #include "platform/window_theme.h"
+#include "platform/workspace_appearance.h"
 
 #include <oleacc.h>
 #include <wrl/client.h>
@@ -85,7 +86,7 @@ bool has_light_mark(HDC dc, RECT bounds) noexcept {
 
 void check_dark_glyphs(HWND toolbar) {
     inspect_pixels(toolbar, [&](HDC dc, const RECT& client) {
-        require(GetPixel(dc, client.right - 1, client.bottom - 1) == platform::dark_colors.surface,
+        require(GetPixel(dc, client.right - 1, client.bottom - 1) == platform::workspace_colors(toolbar).toolbar,
             "The Markdown toolbar background must use the application's dark color.");
         for (const auto& item : items) {
             auto bounds = button_rect(toolbar, item.command);
@@ -105,14 +106,17 @@ void check_dark_states(HWND toolbar) {
     const auto index = SendMessageW(toolbar, TB_COMMANDTOINDEX, static_cast<WPARAM>(bold_button), 0);
     const auto bounds = button_rect(toolbar, bold_button);
     require(index >= 0, "Could not locate the bold button.");
+    const auto dpi = GetDpiForWindow(toolbar);
+    const auto sample_x = bounds.left + platform::workspace_scale(7, dpi);
+    const auto sample_y = bounds.top + platform::workspace_scale(4, dpi);
     SendMessageW(toolbar, TB_SETHOTITEM, static_cast<WPARAM>(index), 0);
     inspect_pixels(toolbar, [&](HDC dc, const RECT&) {
-        require(GetPixel(dc, bounds.left + 1, bounds.top + 1) == platform::dark_colors.hover,
+        require(GetPixel(dc, sample_x, sample_y) == platform::workspace_colors(toolbar).hover,
             "A hot Markdown button must use the dark hover color.");
     });
     SendMessageW(toolbar, TB_PRESSBUTTON, static_cast<WPARAM>(bold_button), TRUE);
     inspect_pixels(toolbar, [&](HDC dc, const RECT&) {
-        require(GetPixel(dc, bounds.left + 1, bounds.top + 1) == platform::dark_colors.pressed,
+        require(GetPixel(dc, sample_x, sample_y) == platform::workspace_colors(toolbar).pressed,
             "A pressed Markdown button must use the dark pressed color.");
     });
     SendMessageW(toolbar, TB_PRESSBUTTON, static_cast<WPARAM>(bold_button), FALSE);
@@ -162,7 +166,8 @@ void check_toolbar(HWND toolbar, UINT dpi) {
     int width{}, height{};
     const auto size = MulDiv(16, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
     require(ImageList_GetIconSize(images, &width, &height) && width == size && height == size, "Icons must follow the monitor DPI.");
-    const auto gap = MulDiv(4, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
+    const auto button_width = MulDiv(40, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
+    const auto gap = MulDiv(8, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
     RECT client{};
     GetClientRect(toolbar, &client);
     LONG previous_right{};
@@ -175,7 +180,20 @@ void check_toolbar(HWND toolbar, UINT dpi) {
         require(((button.fsStyle & BTNS_WHOLEDROPDOWN) != 0) == item.dropdown, "Retain the native dropdown arrows on the four menus.");
         RECT rect{};
         require(SendMessageW(toolbar, TB_GETRECT, item.command, reinterpret_cast<LPARAM>(&rect)) != 0, "Could not locate a toolbar action.");
-        require(index == 0 || rect.left - previous_right == gap, "Adjacent icons need a DPI-scaled horizontal gap.");
+        if (rect.right - rect.left != button_width) {
+            std::cerr << "Command " << item.command << " at " << dpi << " DPI is " << (rect.right - rect.left)
+                << " pixels wide, expected " << button_width << ".\n";
+        }
+        require(rect.right - rect.left == button_width, "All Markdown buttons, including dropdowns, must use the same DPI-scaled width.");
+        require(index == 0 || rect.left - previous_right == gap, "Adjacent toolbar buttons need the wider DPI-scaled horizontal gap.");
+        POINT edge{rect.right - 2, (rect.top + rect.bottom) / 2};
+        require(SendMessageW(toolbar, TB_HITTEST, 0, reinterpret_cast<LPARAM>(&edge)) == static_cast<LRESULT>(index),
+            "The entire button width must remain clickable, including the dropdown side.");
+        if (index != 0) {
+            POINT between{previous_right + gap / 2, edge.y};
+            require(SendMessageW(toolbar, TB_HITTEST, 0, reinterpret_cast<LPARAM>(&between)) < 0,
+                "The gap between toolbar buttons must not trigger a command.");
+        }
         previous_right = rect.right;
         if (rect.right > client.right || rect.bottom > client.bottom || rect.right - rect.left < size || rect.bottom - rect.top < size) {
             const auto padding = SendMessageW(toolbar, TB_GETPADDING, 0, 0);
@@ -201,6 +219,13 @@ void check_format_control(HWND toolbar) {
         "The configuration format action retains its visible caption.");
 }
 
+void check_separator_clearance(HWND toolbar, HWND host, int band_bottom) {
+    RECT bounds{};
+    require(GetWindowRect(toolbar, &bounds) != FALSE, "Could not read the toolbar window bounds.");
+    MapWindowPoints(nullptr, host, reinterpret_cast<POINT*>(&bounds), 2);
+    require(bounds.bottom < band_bottom, "The toolbar covers the workspace separator at the bottom of its band.");
+}
+
 void run(platform::AppLanguage language) {
     platform::set_ui_language(language);
     const auto instance = GetModuleHandleW(nullptr);
@@ -212,9 +237,12 @@ void run(platform::AppLanguage language) {
     require(toolbar != nullptr, "Could not create the Markdown toolbar.");
     ShowWindow(host.handle, SW_SHOWNOACTIVATE);
     app::show_editing_toolbar(toolbar, true, false);
-    for (const UINT dpi : {96u, 144u, 192u, 96u}) {
-        const RECT client{0, 0, MulDiv(480, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI), 300};
-        require(app::layout_editing_toolbar(toolbar, client, 10, dpi) > 0, "The visible toolbar needs layout space.");
+    for (const UINT dpi : {96u, 120u, 144u, 192u, 96u}) {
+        const RECT client{0, 0, MulDiv(464, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI), 300};
+        constexpr int top = 10;
+        const auto height = app::layout_editing_toolbar(toolbar, client, top, dpi);
+        require(height > 0, "The visible toolbar needs layout space.");
+        check_separator_clearance(toolbar, host.handle, top + height);
         check_toolbar(toolbar, dpi);
         check_names(toolbar);
     }
@@ -279,7 +307,7 @@ int main() {
         for (const auto language : {platform::AppLanguage::simplified_chinese, platform::AppLanguage::traditional_chinese,
                 platform::AppLanguage::english}) run(language);
         check_theme_switch();
-        std::cout << "Markdown toolbar themes, icons, tooltips, accessible names and DPI passed.\n";
+        std::cout << "Markdown toolbar widths, gaps, hit targets, themes, tooltips, accessible names and DPI passed.\n";
     } catch (const std::exception& error) {
         if (SUCCEEDED(apartment)) CoUninitialize();
         std::cerr << error.what() << '\n';
